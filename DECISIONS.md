@@ -253,3 +253,12 @@
 - `test_contract_upstream.py` agora trava também `"url": url` e `storage(**storage_args)` no
   `Selector.__init__` do upstream, que é do que o embrulho depende.
 - `replica/features.csv`: "Backend de storage plugável" passou de `partial` para `yes`. Parity: 88.2 -> 88.8.
+
+## 2026-11-28: CI do branch de gaps via PR
+
+- O `ci.yml` só roda em push para `main` ou em pull request. O push do branch `claude/raspador-handoff-gaps-b65e4e`
+  (benchmark, hooks, Retry-After e storage plugável) não dispara o CI.
+- Por decisão do dono do repositório, foi aberto um PR do branch para a `main`. Opção reversível: a `main` não
+  muda até o merge.
+- O CI do PR valida também os testes de Chromium, os únicos que cobrem o `browser.py` alterado pelo storage
+  plugável.
