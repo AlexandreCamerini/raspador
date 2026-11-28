@@ -12,13 +12,19 @@ tests/test_contract_upstream.py):
 
 from __future__ import annotations
 
+import math
+import re
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, ClassVar, cast
 from urllib.parse import urljoin, urlsplit
 
+import anyio
 from protego import Protego
 from scrapling.fetchers import FetcherSession
 from scrapling.spiders import ContentSpider as _UpstreamContentSpider
@@ -76,6 +82,38 @@ __all__ = [
 ]
 
 MAX_REDIRECT_HOPS = 10
+
+# relógio e sleep do Retry-After; os testes trocam só estes aliases, nunca o anyio.sleep do engine
+_agora = time.monotonic
+_esperar = anyio.sleep
+# RFC 9110: delay-seconds é 1*DIGIT; aceita fração e negativo (vira 0). Só dígitos ASCII: float() aceitaria "1_0" e "٣٠"
+_SEGUNDOS = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+
+
+def _retry_after(headers: Mapping[str, Any]) -> float | None:
+    """Segundos pedidos por `Retry-After` (número ou data HTTP), ou None se ausente ou ilegível.
+
+    Valor não finito (`nan`, `inf`, `1e999`) é ilegível: `nan` num prazo faria toda comparação dar False e a espera
+    sumiria sem aviso. Negativo e data no passado viram 0.
+    """
+    raw = next((str(v) for k, v in headers.items() if str(k).lower() == "retry-after"), "").strip()
+    if not raw:
+        return None
+    if _SEGUNDOS.fullmatch(raw):
+        secs = float(raw)
+    elif raw[:1].isdigit() or raw[:1] in "+-":
+        return None  # "30s", "1_0", "+5": número fora do formato da RFC
+    else:
+        try:
+            when = parsedate_to_datetime(raw)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        secs = (when - datetime.now(UTC)).total_seconds()
+    if not math.isfinite(secs):
+        return None
+    return max(secs, 0.0)
 
 
 class OffsiteRequest(Exception):
@@ -352,6 +390,7 @@ class GuardedSessionManager(SessionManager):
             raise
         if domain in spider._stopped_domains:
             raise DomainStopped(domain)
+        await self._aguardar_prazo(domain)
         self._check_offsite(request.url)
         original = request
         if self._pool is not None:
@@ -420,11 +459,25 @@ class GuardedSessionManager(SessionManager):
             )
             self._route(hop)  # destino em outro domínio sai pelo proxy do destino
             self._check_egress(hop, _host(target))
+            if cross_host:
+                await self._aguardar_prazo(_host(target))
             response = await self._fetch_upstream(hop)
             hops += 1
         check_size(response, spider.max_bytes)
         response.request = original
         return response
+
+    async def _aguardar_prazo(self, domain: str) -> None:
+        """Retry-After: espera até o prazo absoluto do domínio, antes de qualquer request a ele (HTTP, navegador ou
+        salto de redirect). O engine já dormiu o delay do AutoThrottle; aqui só se espera o que falta. Em laço: outra
+        task pode estender o prazo durante o sono."""
+        spider = self._spider
+        if domain in spider._stopped_domains:
+            raise DomainStopped(domain)
+        while (falta := spider._not_before.get(domain, 0.0) - _agora()) > 0:
+            await _esperar(falta)
+            if domain in spider._stopped_domains:
+                raise DomainStopped(domain)
 
     async def _fetch_upstream(self, request: Request):
         return scrub_response(await super().fetch(request))
@@ -473,6 +526,8 @@ class Spider(_UpstreamSpider):
     concurrent_requests_per_domain = 1
     download_delay = 1.0
     max_consecutive_blocks = 5
+    # Retry-After acima disto (segundos) para o domínio em vez de esperar; abaixo, o spider espera o pedido
+    max_retry_after: ClassVar[float] = 300.0
     max_bytes: ClassVar[int | None] = DEFAULT_MAX_BYTES
     contact: ClassVar[str | None] = None
     policy_override: ClassVar[str | None] = None
@@ -488,6 +543,7 @@ class Spider(_UpstreamSpider):
             crawldir = secure_crawldir(crawldir)
         self._stopped_domains: set[str] = set()
         self._block_streak: defaultdict[str, int] = defaultdict(int)
+        self._not_before: dict[str, float] = {}
         audit_path = self.audit_path or (Path(crawldir) / "audit.jsonl" if crawldir else None)
         self._audit = AuditLog(audit_path, run_id=uuid.uuid4().hex[:12], spider=self.name)
         super().__init__(crawldir=crawldir, interval=interval)
@@ -542,6 +598,22 @@ class Spider(_UpstreamSpider):
             self._block_streak[domain] = 0
             return False
         self._block_streak[domain] += 1
+        pedido = _retry_after(getattr(response, "headers", None) or {})
+        if pedido is not None and domain not in self._stopped_domains:
+            # o host final (depois de redirect) e o host pedido: o retry sai para o pedido e o salto vai ao final
+            original = getattr(getattr(response, "request", None), "url", None)
+            hosts = {domain} | ({_host(original)} if original else set())
+            if pedido > self.max_retry_after:
+                self._stopped_domains.update(hosts)
+                self._audit.record(
+                    "domain_stopped",
+                    domain=domain,
+                    detail=f"Retry-After {pedido:.0f}s acima de max_retry_after ({self.max_retry_after:.0f}s)",
+                )
+                return True
+            prazo = _agora() + pedido
+            for h in hosts:
+                self._not_before[h] = max(self._not_before.get(h, 0.0), prazo)
         if self._block_streak[domain] >= self.max_consecutive_blocks and domain not in self._stopped_domains:
             self._stopped_domains.add(domain)
             self._audit.record(

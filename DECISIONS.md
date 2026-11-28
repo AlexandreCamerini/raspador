@@ -184,3 +184,50 @@
   tirei o `raise` do `RobotsDenied` no redirect e o do `DomainStopped`. Os dois testes correspondentes falharam, e o
   `src` foi restaurado.
 - `replica/features.csv`: a linha dos lifecycle hooks passou de `partial` para `yes`. Parity: 86.2 -> 86.8.
+
+## 2026-11-28: Retry-After próprio no Spider
+
+- Lacuna no upstream: o Retry-After só é honrado pelo AutoThrottle, e o valor é truncado em
+  `autothrottle_max_delay` (60 s por padrão). Com o AutoThrottle desligado, o pedido é ignorado. Nos dois casos, um
+  `Retry-After: 300` faz o retry sair antes do que o site pediu.
+- O raspador agora guarda um prazo absoluto por domínio em `Spider._not_before`, gravado no `is_blocked`. O
+  `GuardedSessionManager._guarded_fetch` espera o que falta até o prazo antes de qualquer request ao domínio, por
+  HTTP ou por navegador, e confere de novo se o domínio foi parado durante a espera.
+- Escolhi prazo em vez de duração porque o engine já dormiu o delay do AutoThrottle antes do fetch. Assim as duas
+  esperas não se somam, e outros requests ao mesmo domínio também respeitam o prazo.
+- `max_retry_after` (padrão 300 s): acima dele o domínio para (`domain_stopped`, com o pedido no detalhe) em vez de
+  esperar. É validado em `check_spider_class` antes do `policy_override`: só aceita número finito maior ou igual a
+  0, e nenhum valor desliga o respeito ao Retry-After. O código de erro continua `RSP-P005`; não há RSP novo.
+- Parser próprio (`_retry_after`), em vez do `parse_retry_after` do upstream, por dois motivos: não depende de
+  detalhe interno, e recusa valor não finito. O do upstream devolve `nan` para "nan", e um prazo `nan` faria a
+  espera sumir sem aviso.
+- Revisão independente antes do commit. Achados corrigidos, cada um com teste que falhou primeiro:
+  - Alto: com redirect entre hosts (ex.com 301 para www.ex.com, que responde 429), o prazo era gravado só no host
+    final e conferido no host pedido, e os saltos não passavam pela checagem. Resultado: o Retry-After era
+    ignorado. Agora o prazo e a parada valem para o host final e para o host pedido (`response.request`), e todo
+    salto entre hosts chama `_aguardar_prazo`.
+  - Médio: a espera era calculada uma vez só. Se outra task estendesse o prazo durante o sono, o request saía antes
+    do novo prazo. Agora a espera roda em laço até o prazo vigente.
+  - Baixo: o parser aceitava o que o `float()` aceita (`1_0`, dígitos não ASCII, `+5`). Agora só aceita
+    `-?[0-9]+(.[0-9]+)?`.
+  - Baixo: `max_retry_after = 1 << 2000` levantava `OverflowError` em vez de `PolicyError`.
+  - Testes: a parada do domínio durante a espera ganhou teste, e o teste do AutoThrottle deixou de depender da
+    latência real.
+- O que fica em aberto:
+  - O prazo, `_stopped_domains` e `_block_streak` vivem só em memória. Um resume pelo `crawldir` em outro processo
+    não herda o Retry-After pendente; a dívida já existia nos outros dois.
+  - O Retry-After só é lido em resposta de bloqueio. Não é lido no robots.txt, em 3xx nem em status fora de
+    `BLOCKED_CODES`.
+  - Data HTTP sem fuso reconhecido é tratada como UTC. A RFC exige GMT.
+  - A validação do teto roda na definição da classe. Atribuir na instância depois disso não é conferido.
+- O escopo é só o Spider. `raspador.get`, a CLI e o MCP continuam sem ritmo, como o README já diz.
+- Custo, registrado no SECURITY (riscos baixos): um servidor hostil consegue fazer o spider esperar até o teto em
+  cada tentativa. A espera ocupa um dos `concurrent_requests`, e uma pausa só termina depois do prazo.
+- Testes em `tests/test_retry_after.py`:
+  - os de comportamento falharam primeiro: Retry-After sem AutoThrottle, Retry-After acima do `max_delay`, prazo
+    absoluto e parada acima do teto;
+  - os do parser e os da validação do teto também ficaram vermelhos antes da implementação;
+  - a caracterização do AutoThrottle (dobra sem header, usa o Retry-After e trunca no `max_delay`) passou de
+    primeira, porque é código do upstream.
+- `replica/features.csv`: "AutoThrottle com backoff em bloqueio e Retry-After" e "Detecção de bloqueio + retries
+  customizáveis" passaram de `partial` para `yes`. Parity: 86.8 -> 88.2.

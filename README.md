@@ -152,7 +152,9 @@ resultado.items.to_json("noticias.json")
 Padrões: `download_delay = 1.0` (o mínimo é 0,5 s, abaixo disso o raspador recusa), 1 requisição simultânea por
 domínio e autothrottle ligado. Redirects são seguidos salto a salto, com domínio e robots.txt checados em cada um.
 Depois de `max_consecutive_blocks` respostas de bloqueio seguidas (401, 403, 407, 429, 444, 500, 502, 503 e 504,
-retries incluídos), o domínio para.
+retries incluídos), o domínio para. Quando a resposta de bloqueio traz `Retry-After` (em segundos ou data HTTP), o
+spider não manda nada a esse domínio antes do prazo, com ou sem autothrottle. Se o pedido passar de
+`max_retry_after` (padrão 300 s), o domínio para em vez de esperar. Valor ilegível, como `nan`, é ignorado.
 
 Durante a execução, recusas da política, robots.txt negado ou ilegível e domínios parados vão para `audit.jsonl`,
 no `crawldir` ou em `audit_path`. Sem nenhum dos dois, nada é gravado. Recusas na definição da classe (P004, P005)

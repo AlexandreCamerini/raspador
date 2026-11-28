@@ -149,7 +149,8 @@ for citacao in page.css("div.quote"):
 ```
 
 Para percorrer várias páginas com calma, use um Spider. O raspador já espera 1 segundo entre requisições, faz uma
-por vez em cada domínio e para se o site começar a bloquear:
+por vez em cada domínio, espera o `Retry-After` que o site pedir (até 300 s; acima disso desiste do domínio) e
+para se o site começar a bloquear:
 
 ```python
 from raspador import Spider
