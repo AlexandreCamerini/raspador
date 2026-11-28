@@ -147,3 +147,18 @@
   - `import raspador` vem do site-packages do venv.
 - Conclusão: o caminho de publicação funciona com as actions novas. A próxima tag deve publicar no PyPI sem
   surpresa.
+
+## 2026-11-28: benchmark de parsing
+
+- `benchmarks/parsing.py` reproduz o caso "5000 nested elements" do benchmark do Scrapling: parse +
+  `css(".item::text").getall()`. Mede o `raspador.Selector`, o Selector do upstream e o lxml cru com as mesmas
+  opções de parser e a mesma XPath que o `::text` compila. Fica fora do wheel.
+- Resultado local (mediana de 50, três rodadas): raspador 23-24 ms, upstream 24 ms, lxml 22-25 ms. A camada
+  custa 0,98-1,01x sobre o upstream, e o raspador fica a 0,98-1,05x do lxml. O cssselect + `.text`, sem o `::text`,
+  leva ~5 ms: o custo está na XPath do `::text` avaliada pelo libxml2 em árvore profunda, não nos wrappers.
+- `tests/test_benchmark_parsing.py` trava razões, não tempos absolutos: camada <= 1,5x e lxml <= 3,0x, com folga
+  para ruído de CI.
+- Achado: o libxml2 2.14.6 (lxml 6.1.3) trunca HTML em ~2.046 níveis de profundidade, mesmo com `huge_tree`. Com
+  N=5000 os três extraem só 2.046 textos, e o resto some sem erro. Vale para o Scrapling original. Registrado
+  em "Limites conhecidos" do README e travado no teste, que avisa se uma versão nova do lxml mudar isso.
+- `replica/features.csv`: a linha de performance de parsing passou de `no` para `yes`. Parity: 84.9 -> 86.2.

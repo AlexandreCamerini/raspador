@@ -245,6 +245,8 @@ menos que o servidor seja iniciado com `--allow-private`. Dentro do navegador va
 
 - O Scrapling está fixado em `==0.5.1`. O raspador depende de detalhes internos dele (sessões, engine do spider),
   e por isso atualizar a versão exige rodar os testes de contrato (`tests/test_contract_upstream.py`).
+- HTML aninhado em mais de ~2.046 níveis é truncado pelo libxml2 (o parser do lxml, usado pelo Scrapling), mesmo
+  com `huge_tree`: o que passa desse ponto some do documento, sem erro. Vale também para o Scrapling original.
 - O ProxyPool v1 é só HTTP: não funciona com sessão de navegador no mesmo spider e não tem failover.
 - No navegador, a guarda contra rede interna resolve o DNS uma vez e o Chromium resolve de novo ao conectar:
   DNS rebinding entre as duas consultas não é coberto. O Playwright só entrega à guarda a primeira URL de um
