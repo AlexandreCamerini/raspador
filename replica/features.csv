@@ -44,7 +44,7 @@ Pause/resume via crawldir com checkpoint atômico,spiders,must,yes,yes,"[M2] exp
 Modo dev: cache de respostas em disco e replay,spiders,should,yes,yes,[M3] exposto pela camada; não cachear resposta bloqueada | M3: cache em .raspador-cache/<nome>; replay sem rede testado
 Streaming de itens: async for item in spider.stream(),spiders,should,yes,yes,[M3] exposto pela camada; | M3: stream() testado
 "Várias sessões por spider roteadas por sid, start lazy",spiders,should,yes,yes,"[M3] exposto pela camada; | M3: HTTP + navegador do raspador no mesmo spider; validação por request testada offline; render e follow no spider verificado com Chromium real fora do sandbox em 2026-11-26 (29 passed, 0 skipped)"
-"Lifecycle hooks: on_start, on_close, on_error, on_scraped_item",spiders,should,yes,partial,[M3] exposto pela camada; | M3: on_scraped_item testado; on_start/on_close/on_error sem teste próprio
+"Lifecycle hooks: on_start, on_close, on_error, on_scraped_item",spiders,should,yes,yes,[M3] exposto pela camada; | M3: on_scraped_item testado; on_start/on_close/on_error sem teste próprio | hooks: ordem; resuming; recusas da camada no on_error em tests/test_lifecycle_hooks.py
 Filtro de domínios permitidos,spiders,must,yes,yes,"[M1] exposto pela camada; código novo: upstream não filtra start_requests, retry nem redirects; redirects viram Request validado | M1: allowed_domains vale para start_requests, retry e cada salto de redirect; testado"
 Estratégia BFS/DFS,spiders,could,yes,no,[M4] exposto pela camada;
 uvloop opcional,spiders,could,yes,no,[M4] exposto pela camada;

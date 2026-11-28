@@ -162,3 +162,25 @@
   N=5000 os três extraem só 2.046 textos, e o resto some sem erro. Vale para o Scrapling original. Registrado
   em "Limites conhecidos" do README e travado no teste, que avisa se uma versão nova do lxml mudar isso.
 - `replica/features.csv`: a linha de performance de parsing passou de `no` para `yes`. Parity: 84.9 -> 86.2.
+
+## 2026-11-28: testes dos lifecycle hooks
+
+- `tests/test_lifecycle_hooks.py` trava o contrato de `on_start`, `on_close` e `on_error` no `raspador.Spider`. O
+  código é do engine do upstream; não houve mudança em `src`.
+- O contrato travado:
+  - `on_start(resuming=False)` roda antes de qualquer requisição, inclusive o robots.txt;
+  - `resuming` é `True` ao retomar de um `crawldir`;
+  - `on_close` roda no fim, também na pausa e depois de exceção no `parse`;
+  - se o `on_start` falhar, a exceção sobe e o `on_close` não roda.
+- Chegam ao `on_error`:
+  - exceções do callback;
+  - `PolicyError` de opção de evasão no request;
+  - `OffsiteRequest` em redirect para fora;
+  - `RobotsDenied` em redirect para caminho proibido;
+  - `DomainStopped` depois de bloqueios seguidos.
+- Não chega: URL pedida que o robots.txt proíbe. O engine do upstream descarta antes do fetch e só conta em
+  `stats.robots_disallowed_count`. Documentado no GUIA, seção 5.
+- Sem implementação nova, o teste não tinha como falhar primeiro. Para provar que ele não é vazio, fiz uma mutação:
+  tirei o `raise` do `RobotsDenied` no redirect e o do `DomainStopped`. Os dois testes correspondentes falharam, e o
+  `src` foi restaurado.
+- `replica/features.csv`: a linha dos lifecycle hooks passou de `partial` para `yes`. Parity: 86.2 -> 86.8.

@@ -7,8 +7,8 @@ Score gerado por `parity.py replica/features.csv`; números abaixo são a saída
 
 | métrica | valor |
 | --- | --- |
-| Overall | 86.2 / 100 (= feature score; não há layout) |
-| Feature score | 86.2 (74 features pontuadas; 10 skip de evasão e 2 de rede/comunidade fora) |
+| Overall | 86.8 / 100 (= feature score; não há layout) |
+| Feature score | 86.8 (74 features pontuadas; 10 skip de evasão e 2 de rede/comunidade fora) |
 | Must-haves | 25 de 25 |
 | Layout score | n/a: biblioteca + CLI + MCP, sem tela. `imgdiff.py` não se aplica |
 | Bugs abertos | 0 de qualquer severidade (bugs.md: BUG-001 a 009 fixed; C3, C4, C5 fechados) |
@@ -16,7 +16,7 @@ Score gerado por `parity.py replica/features.csv`; números abaixo são a saída
 Correção da matriz nesta rodada: três linhas de parsing (TextHandler/AttributesHandler, `find_similar`, geração de
 seletor CSS/XPath) estavam `no` embora funcionem via `raspador.Selector`, que herda o parser do upstream. Agora têm
 teste de contrato e estão `yes`. Efeito: 80.3 → 84.2; depois o ProxyPool v1 (ProxyRotator `partial`) levou a 84.9.
-Em 2026-11-28 o benchmark de parsing (`benchmarks/parsing.py`, travado em `tests/test_benchmark_parsing.py`) virou `yes`: 84.9 → 86.2. Nada foi marcado `yes` sem teste.
+Em 2026-11-28 o benchmark de parsing (`benchmarks/parsing.py`, travado em `tests/test_benchmark_parsing.py`) virou `yes`: 84.9 → 86.2; os testes dos lifecycle hooks (`tests/test_lifecycle_hooks.py`) levaram a 86.8. Nada foi marcado `yes` sem teste.
 
 ## Verdict
 
@@ -31,8 +31,8 @@ com permissão. "Better than the original" não se aplica: `/replica-entrepreneu
 - mcp                           30.0  (10 features)
 - integration                   50.0  (1 features)
 - fetch-http                    84.2  (8 features)
-- spiders                       85.7  (15 features)
 - adaptive                      87.5  (3 features)
+- spiders                       88.6  (15 features)
 - fetch-browser                 90.9  (12 features)
 - cli                           90.9  (5 features)
 - templates                     93.8  (5 features)
@@ -45,7 +45,6 @@ com permissão. "Better than the original" não se aplica: `/replica-entrepreneu
 - [should] fetch-http: ProxyRotator: cíclica, aleatória, ponderada, custom, partial  ([M4] exposto pela camada; proibido em spiders (upstream troca proxy a cada retry); só proxy fixo por domínio | v1: raspador.ProxyPool com afinidade estática por eTLD+1 (mapa ou rendezvous), sem failover; rotação por request e troca por bloqueio fora por política (P006); tests/test_proxy_pool.py)
 - [should] spiders: AutoThrottle com backoff em bloqueio e Retry-After, partial  ([M1] exposto pela camada; | M1: ligado por padrão; sem teste próprio)
 - [should] spiders: Detecção de bloqueio + retries customizáveis, partial  ([M2] exposto pela camada; código novo: is_blocked do upstream só olha status; Retry-After + parar domínio após N bloqueios; sem rotação de proxy | M1: domínio para após N bloqueios seguidos; testado. Falta: Retry-After próprio (hoje só via AutoThrottle do upstream))
-- [should] spiders: Lifecycle hooks: on_start, on_close, on_error, on_scraped_item, partial  ([M3] exposto pela camada; | M3: on_scraped_item testado; on_start/on_close/on_error sem teste próprio)
 - [could] cli: Shell interativo IPython com atalhos, uncurl/curl2fetcher e view (S12), no  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession;)
 - [could] distribution: Imagem Docker com navegadores a cada release (S16), no  ([M4] exposto pela camada;)
 - [could] fetch-browser: Download de arquivos pelo navegador, no  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession;)
@@ -110,7 +109,7 @@ na primeira tela (feito: README, seção de abertura).
 
 1. ~~**Benchmark de parsing**~~ feito em 2026-11-28 (camada 1,00x do upstream, ~1,0x do lxml; ver DECISIONS). Era (should, `no`). O parser é o mesmo do upstream; falta só medir contra o caso de 5 000
    elementos aninhados e registrar. Barato; +2 pontos de peso.
-2. **Testes de `on_start`/`on_close`/`on_error`** (should, `partial`). Código herdado, sem teste próprio. Barato.
+2. ~~**Testes de `on_start`/`on_close`/`on_error`**~~ feitos em 2026-11-28 (ver DECISIONS). Eram (should, `partial`). Código herdado, sem teste próprio. Barato.
 3. **Retry-After próprio + teste do AutoThrottle** (dois should `partial`). Hoje só o AutoThrottle do upstream
    honra Retry-After, e sem teste.
 4. **Backend de storage adaptativo plugável** (should, `partial`). Expor a classe de storage em `adaptive.configure`.

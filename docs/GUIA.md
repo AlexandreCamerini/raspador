@@ -172,7 +172,21 @@ resultado = Citacoes(crawldir="./crawl-citacoes").start()
 resultado.items.to_json("citacoes.json")
 ```
 
-O `crawldir` guarda o progresso: se o processo parar, rodar de novo continua de onde parou. Navegador, proxy,
+O `crawldir` guarda o progresso: se o processo parar, rodar de novo continua de onde parou.
+
+O Spider tem quatro ganchos opcionais (métodos `async`):
+
+- `on_start(resuming)` roda antes da primeira requisição, inclusive a do robots.txt. `resuming` é `True` quando o
+  crawl continua de um `crawldir`.
+- `on_close()` roda no fim, também depois de pausa ou de erro no `parse`. Se o próprio `on_start` falhar, o erro
+  sobe e o `on_close` não roda.
+- `on_error(request, erro)` recebe exceções do seu `parse` e as recusas da camada: opção de evasão (`PolicyError`),
+  redirect para fora de `allowed_domains`, redirect para caminho proibido no robots.txt e domínio parado por
+  bloqueios. Uma URL pedida que o robots.txt proíbe é descartada antes, sem passar por `on_error`; ela só entra em
+  `resultado.stats.robots_disallowed_count`.
+- `on_scraped_item(item)` pode alterar o item ou devolver `None` para descartá-lo.
+
+Navegador, proxy,
 sessões e todos os parâmetros estão no [README](../README.md#uso-rápido). Há um exemplo completo em
 [examples/citacoes.py](../examples/citacoes.py).
 
