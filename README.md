@@ -108,6 +108,12 @@ with raspador.http_session(contact="mailto:voce@exemplo.com") as s:   # cookies 
 `async_http_session` é a versão assíncrona. O parser é o do Scrapling: `css`, `xpath`, `find_similar`,
 `re`, `follow` e seletor adaptativo (`raspador.Selector`).
 
+O seletor adaptativo guarda os elementos em SQLite, em `~/.raspador/adaptive.db` (ou em `$RASPADOR_HOME`). Para
+mudar o arquivo, use `raspador.adaptive.configure("proj/adaptive.db")`. Para usar outro backend, passe
+`configure(storage=MinhaClasse)`. A classe herda `scrapling.core.storage.StorageSystemMixin`, implementa `save` e
+`retrieve` e recebe a `url` no `__init__`. Ela é responsável por separar os dados por domínio
+(`self._get_base_url()`) e por ser thread-safe. `adaptive.reset()` volta ao padrão.
+
 ### Navegador
 
 ```python

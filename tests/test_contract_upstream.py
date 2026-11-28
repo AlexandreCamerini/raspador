@@ -114,6 +114,8 @@ def test_storage_sqlite_continua_embrulhado_em_lru_cache_e_sem_url_quando_ha_sto
     src = inspect.getsource(Selector.__init__)
     # Se o upstream passar a injetar a URL em storage_args explícito, o RaspadorStorage pode ser revisto.
     assert '"storage_file": __DEFAULT_DB_FILE__' in src
+    # adaptive.configure(storage=...) embrulha a classe com __init__(storage_file, url) e depende destes nomes
+    assert '"url": url' in src and "storage(**storage_args)" in src
 
 
 def test_checkpoint_continua_pickle():

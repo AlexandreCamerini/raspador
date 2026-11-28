@@ -231,3 +231,25 @@
     primeira, porque é código do upstream.
 - `replica/features.csv`: "AutoThrottle com backoff em bloqueio e Retry-After" e "Detecção de bloqueio + retries
   customizáveis" passaram de `partial` para `yes`. Parity: 86.8 -> 88.2.
+
+## 2026-11-28: backend de storage adaptativo plugável
+
+- `adaptive.configure(storage=Classe)` troca o SQLite por uma classe própria. A classe:
+  - herda `scrapling.core.storage.StorageSystemMixin`;
+  - implementa `save` e `retrieve`;
+  - recebe `url` no `__init__`.
+- O raspador embrulha a classe numa subclasse com `lru_cache`, porque o upstream recusa classe sem `__wrapped__`.
+  A subclasse aceita o `storage_file` que o upstream passa, descarta esse valor e repassa só a `url`. Fica uma
+  instância por URL, como no `RaspadorStorage`.
+- `configure(db_path)` continua igual e volta ao SQLite se havia backend plugado. Passar os dois, ou nenhum, dá
+  `ValueError`. Uma classe que não herda o mixin, uma classe abstrata ou uma instância no lugar da classe dão
+  `TypeError`. `reset()` volta ao padrão.
+- Todos os pontos que fixavam `RaspadorStorage` passaram a chamar `adaptive.storage_class()` na hora do uso: o
+  `Selector`, o `selector_config()`, as respostas HTTP, o navegador e a integração com Scrapy. Os testes cobrem o
+  `Selector`, o `selector_config` e o HTTP. O navegador e o Scrapy usam a mesma função, mas não têm teste próprio:
+  o Chromium só roda no CI e o Scrapy não é dependência.
+- Isolamento por domínio e thread-safety ficam com o backend do usuário. O README diz isso. Não é risco novo de
+  segurança: o código do backend é do próprio usuário.
+- `test_contract_upstream.py` agora trava também `"url": url` e `storage(**storage_args)` no
+  `Selector.__init__` do upstream, que é do que o embrulho depende.
+- `replica/features.csv`: "Backend de storage plugável" passou de `partial` para `yes`. Parity: 88.2 -> 88.8.
