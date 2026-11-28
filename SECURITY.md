@@ -86,7 +86,8 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
 - **Prompt injection não é eliminada.** A limpeza remove o conteúdo oculto conhecido, mas texto escondido por CSS
   externo, fora da tela ou na cor do fundo passa, e instrução em texto visível também. A ferramenta
   `browser_network_request` devolve conteúdo cru de propósito. Revise o que o Claude propõe depois de ler um site
-  desconhecido e mantenha a confirmação de ferramentas ligada no cliente MCP.
+  desconhecido e mantenha a confirmação de ferramentas ligada no cliente MCP. O `browser_screenshot` devolve a
+  imagem sem sanitização: texto visível nela chega ao modelo do mesmo jeito.
 - **Limites de tamanho conferidos depois do download.** O teto de 20 MiB é checado com a resposta já em memória, e
   o robots.txt não tem teto próprio. Um servidor hostil (ou uma bomba de compressão) pode fazer o processo usar
   muita memória antes da recusa.
