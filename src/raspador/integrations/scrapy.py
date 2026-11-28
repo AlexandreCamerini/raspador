@@ -13,16 +13,16 @@ from typing import Any
 from scrapling.integrations.scrapy import convert_response as _convert_response
 from scrapling.integrations.scrapy import scrapling_response as _scrapling_response
 
-from raspador.adaptive import RaspadorStorage
+from raspador.adaptive import storage_class
 
 __all__ = ["convert_response", "scrapling_response"]
 
 
 def convert_response(response: Any, **selector_config: Any) -> Any:
     """Resposta do Scrapy para o `Response` do Scrapling, com o storage adaptativo do raspador."""
-    return _convert_response(response, **{"storage": RaspadorStorage, **selector_config})
+    return _convert_response(response, **{"storage": storage_class(), **selector_config})
 
 
 def scrapling_response(func: Callable | None = None, **selector_config: Any) -> Callable:
     """Decorador de callback do Scrapy (com ou sem parâmetros), com o storage adaptativo do raspador."""
-    return _scrapling_response(func, **{"storage": RaspadorStorage, **selector_config})
+    return _scrapling_response(func, **{"storage": storage_class(), **selector_config})

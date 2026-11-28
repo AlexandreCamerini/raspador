@@ -108,6 +108,12 @@ with raspador.http_session(contact="mailto:voce@exemplo.com") as s:   # cookies 
 `async_http_session` é a versão assíncrona. O parser é o do Scrapling: `css`, `xpath`, `find_similar`,
 `re`, `follow` e seletor adaptativo (`raspador.Selector`).
 
+O seletor adaptativo guarda os elementos em SQLite, em `~/.raspador/adaptive.db` (ou em `$RASPADOR_HOME`). Para
+mudar o arquivo, use `raspador.adaptive.configure("proj/adaptive.db")`. Para usar outro backend, passe
+`configure(storage=MinhaClasse)`. A classe herda `scrapling.core.storage.StorageSystemMixin`, implementa `save` e
+`retrieve` e recebe a `url` no `__init__`. Ela é responsável por separar os dados por domínio
+(`self._get_base_url()`) e por ser thread-safe. `adaptive.reset()` volta ao padrão.
+
 ### Navegador
 
 ```python
@@ -152,7 +158,9 @@ resultado.items.to_json("noticias.json")
 Padrões: `download_delay = 1.0` (o mínimo é 0,5 s, abaixo disso o raspador recusa), 1 requisição simultânea por
 domínio e autothrottle ligado. Redirects são seguidos salto a salto, com domínio e robots.txt checados em cada um.
 Depois de `max_consecutive_blocks` respostas de bloqueio seguidas (401, 403, 407, 429, 444, 500, 502, 503 e 504,
-retries incluídos), o domínio para.
+retries incluídos), o domínio para. Quando a resposta de bloqueio traz `Retry-After` (em segundos ou data HTTP), o
+spider não manda nada a esse domínio antes do prazo, com ou sem autothrottle. Se o pedido passar de
+`max_retry_after` (padrão 300 s), o domínio para em vez de esperar. Valor ilegível, como `nan`, é ignorado.
 
 Durante a execução, recusas da política, robots.txt negado ou ilegível e domínios parados vão para `audit.jsonl`,
 no `crawldir` ou em `audit_path`. Sem nenhum dos dois, nada é gravado. Recusas na definição da classe (P004, P005)
@@ -245,6 +253,8 @@ menos que o servidor seja iniciado com `--allow-private`. Dentro do navegador va
 
 - O Scrapling está fixado em `==0.5.1`. O raspador depende de detalhes internos dele (sessões, engine do spider),
   e por isso atualizar a versão exige rodar os testes de contrato (`tests/test_contract_upstream.py`).
+- HTML aninhado em mais de ~2.046 níveis é truncado pelo libxml2 (o parser do lxml, usado pelo Scrapling), mesmo
+  com `huge_tree`: o que passa desse ponto some do documento, sem erro. Vale também para o Scrapling original.
 - O ProxyPool v1 é só HTTP: não funciona com sessão de navegador no mesmo spider e não tem failover.
 - No navegador, a guarda contra rede interna resolve o DNS uma vez e o Chromium resolve de novo ao conectar:
   DNS rebinding entre as duas consultas não é coberto. O Playwright só entrega à guarda a primeira URL de um

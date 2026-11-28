@@ -104,6 +104,10 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
   você.
 - **Sem ritmo fora do Spider.** Intervalo mínimo, uma requisição por vez e parada após bloqueios só existem no
   Spider. Um laço em Python ou muitos pedidos via MCP batem no site na velocidade pedida.
+- **Retry-After segura o spider.** Um servidor hostil pode mandar `Retry-After` logo abaixo de `max_retry_after`
+  (padrão 300 s) a cada resposta e fazer o spider esperar esse tempo em cada tentativa. A espera ocupa um dos
+  `concurrent_requests`, então muitos domínios fazendo isso travam o crawl, e uma pausa só termina depois do prazo.
+  Acima do teto, o domínio para. Baixe `max_retry_after` se isso importar.
 - **`save_state` do navegador** grava cookies e localStorage e só depois ajusta a permissão para 0600. Há uma janela
   curta com a permissão padrão.
 - **Mensagens de erro mantêm a query string** da URL. Usuário e senha na URL são mascarados; um token passado como

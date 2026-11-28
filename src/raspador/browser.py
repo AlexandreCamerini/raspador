@@ -27,7 +27,7 @@ from scrapling.engines.toolbelt.custom import Response
 
 from raspador import http as http_mod
 from raspador import robots
-from raspador.adaptive import RaspadorStorage
+from raspador.adaptive import storage_class
 from raspador.http import DEFAULT_MAX_BYTES, HttpSession, _is_internal, _literal_ip, check_size
 from raspador.policy import PolicyError, check_browser_kwargs, default_user_agent
 
@@ -187,7 +187,7 @@ def build_response(
     cookies: dict[str, str],
     selector_config: dict[str, Any] | None,
 ) -> Response:
-    config = {"storage": RaspadorStorage, **(selector_config or {})}
+    config = {"storage": storage_class(), **(selector_config or {})}
     return Response(
         url,
         html.encode("utf-8"),

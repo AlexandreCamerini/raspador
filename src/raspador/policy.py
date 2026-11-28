@@ -9,6 +9,7 @@ A regra é uma allowlist: o upstream repassa ao curl_cffi qualquer kwarg que nã
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -337,6 +338,20 @@ def check_spider_class(cls: type) -> None:
             getattr(cls, "robots_txt_obey", None),
             "o robots.txt é obrigatório no raspador e não tem override.",
             "se o site é seu, ajuste o robots.txt dele.",
+        )
+    teto = getattr(cls, "max_retry_after", 300.0)
+    try:
+        teto_ok = not isinstance(teto, bool) and isinstance(teto, int | float) and 0 <= float(teto) < math.inf
+    except OverflowError:  # int maior que qualquer float
+        teto_ok = False
+    if not teto_ok:
+        # sem override: nenhum valor desliga o respeito ao Retry-After, só muda quando o domínio para
+        raise PolicyError(
+            "RSP-P005",
+            "max_retry_after",
+            teto,
+            "precisa ser um número finito de segundos, >= 0; acima dele o domínio para em vez de esperar.",
+            "use, por exemplo, max_retry_after = 300.0.",
         )
     override = getattr(cls, "policy_override", None)
     delay = getattr(cls, "download_delay", MIN_DOWNLOAD_DELAY)

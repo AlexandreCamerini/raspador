@@ -147,3 +147,118 @@
   - `import raspador` vem do site-packages do venv.
 - Conclusão: o caminho de publicação funciona com as actions novas. A próxima tag deve publicar no PyPI sem
   surpresa.
+
+## 2026-11-28: benchmark de parsing
+
+- `benchmarks/parsing.py` reproduz o caso "5000 nested elements" do benchmark do Scrapling: parse +
+  `css(".item::text").getall()`. Mede o `raspador.Selector`, o Selector do upstream e o lxml cru com as mesmas
+  opções de parser e a mesma XPath que o `::text` compila. Fica fora do wheel.
+- Resultado local (mediana de 50, três rodadas): raspador 23-24 ms, upstream 24 ms, lxml 22-25 ms. A camada
+  custa 0,98-1,01x sobre o upstream, e o raspador fica a 0,98-1,05x do lxml. O cssselect + `.text`, sem o `::text`,
+  leva ~5 ms: o custo está na XPath do `::text` avaliada pelo libxml2 em árvore profunda, não nos wrappers.
+- `tests/test_benchmark_parsing.py` trava razões, não tempos absolutos: camada <= 1,5x e lxml <= 3,0x, com folga
+  para ruído de CI.
+- Achado: o libxml2 2.14.6 (lxml 6.1.3) trunca HTML em ~2.046 níveis de profundidade, mesmo com `huge_tree`. Com
+  N=5000 os três extraem só 2.046 textos, e o resto some sem erro. Vale para o Scrapling original. Registrado
+  em "Limites conhecidos" do README e travado no teste, que avisa se uma versão nova do lxml mudar isso.
+- `replica/features.csv`: a linha de performance de parsing passou de `no` para `yes`. Parity: 84.9 -> 86.2.
+
+## 2026-11-28: testes dos lifecycle hooks
+
+- `tests/test_lifecycle_hooks.py` trava o contrato de `on_start`, `on_close` e `on_error` no `raspador.Spider`. O
+  código é do engine do upstream; não houve mudança em `src`.
+- O contrato travado:
+  - `on_start(resuming=False)` roda antes de qualquer requisição, inclusive o robots.txt;
+  - `resuming` é `True` ao retomar de um `crawldir`;
+  - `on_close` roda no fim, também na pausa e depois de exceção no `parse`;
+  - se o `on_start` falhar, a exceção sobe e o `on_close` não roda.
+- Chegam ao `on_error`:
+  - exceções do callback;
+  - `PolicyError` de opção de evasão no request;
+  - `OffsiteRequest` em redirect para fora;
+  - `RobotsDenied` em redirect para caminho proibido;
+  - `DomainStopped` depois de bloqueios seguidos.
+- Não chega: URL pedida que o robots.txt proíbe. O engine do upstream descarta antes do fetch e só conta em
+  `stats.robots_disallowed_count`. Documentado no GUIA, seção 5.
+- Sem implementação nova, o teste não tinha como falhar primeiro. Para provar que ele não é vazio, fiz uma mutação:
+  tirei o `raise` do `RobotsDenied` no redirect e o do `DomainStopped`. Os dois testes correspondentes falharam, e o
+  `src` foi restaurado.
+- `replica/features.csv`: a linha dos lifecycle hooks passou de `partial` para `yes`. Parity: 86.2 -> 86.8.
+
+## 2026-11-28: Retry-After próprio no Spider
+
+- Lacuna no upstream: o Retry-After só é honrado pelo AutoThrottle, e o valor é truncado em
+  `autothrottle_max_delay` (60 s por padrão). Com o AutoThrottle desligado, o pedido é ignorado. Nos dois casos, um
+  `Retry-After: 300` faz o retry sair antes do que o site pediu.
+- O raspador agora guarda um prazo absoluto por domínio em `Spider._not_before`, gravado no `is_blocked`. O
+  `GuardedSessionManager._guarded_fetch` espera o que falta até o prazo antes de qualquer request ao domínio, por
+  HTTP ou por navegador, e confere de novo se o domínio foi parado durante a espera.
+- Escolhi prazo em vez de duração porque o engine já dormiu o delay do AutoThrottle antes do fetch. Assim as duas
+  esperas não se somam, e outros requests ao mesmo domínio também respeitam o prazo.
+- `max_retry_after` (padrão 300 s): acima dele o domínio para (`domain_stopped`, com o pedido no detalhe) em vez de
+  esperar. É validado em `check_spider_class` antes do `policy_override`: só aceita número finito maior ou igual a
+  0, e nenhum valor desliga o respeito ao Retry-After. O código de erro continua `RSP-P005`; não há RSP novo.
+- Parser próprio (`_retry_after`), em vez do `parse_retry_after` do upstream, por dois motivos: não depende de
+  detalhe interno, e recusa valor não finito. O do upstream devolve `nan` para "nan", e um prazo `nan` faria a
+  espera sumir sem aviso.
+- Revisão independente antes do commit. Achados corrigidos, cada um com teste que falhou primeiro:
+  - Alto: com redirect entre hosts (ex.com 301 para www.ex.com, que responde 429), o prazo era gravado só no host
+    final e conferido no host pedido, e os saltos não passavam pela checagem. Resultado: o Retry-After era
+    ignorado. Agora o prazo e a parada valem para o host final e para o host pedido (`response.request`), e todo
+    salto entre hosts chama `_aguardar_prazo`.
+  - Médio: a espera era calculada uma vez só. Se outra task estendesse o prazo durante o sono, o request saía antes
+    do novo prazo. Agora a espera roda em laço até o prazo vigente.
+  - Baixo: o parser aceitava o que o `float()` aceita (`1_0`, dígitos não ASCII, `+5`). Agora só aceita
+    `-?[0-9]+(.[0-9]+)?`.
+  - Baixo: `max_retry_after = 1 << 2000` levantava `OverflowError` em vez de `PolicyError`.
+  - Testes: a parada do domínio durante a espera ganhou teste, e o teste do AutoThrottle deixou de depender da
+    latência real.
+- O que fica em aberto:
+  - O prazo, `_stopped_domains` e `_block_streak` vivem só em memória. Um resume pelo `crawldir` em outro processo
+    não herda o Retry-After pendente; a dívida já existia nos outros dois.
+  - O Retry-After só é lido em resposta de bloqueio. Não é lido no robots.txt, em 3xx nem em status fora de
+    `BLOCKED_CODES`.
+  - Data HTTP sem fuso reconhecido é tratada como UTC. A RFC exige GMT.
+  - A validação do teto roda na definição da classe. Atribuir na instância depois disso não é conferido.
+- O escopo é só o Spider. `raspador.get`, a CLI e o MCP continuam sem ritmo, como o README já diz.
+- Custo, registrado no SECURITY (riscos baixos): um servidor hostil consegue fazer o spider esperar até o teto em
+  cada tentativa. A espera ocupa um dos `concurrent_requests`, e uma pausa só termina depois do prazo.
+- Testes em `tests/test_retry_after.py`:
+  - os de comportamento falharam primeiro: Retry-After sem AutoThrottle, Retry-After acima do `max_delay`, prazo
+    absoluto e parada acima do teto;
+  - os do parser e os da validação do teto também ficaram vermelhos antes da implementação;
+  - a caracterização do AutoThrottle (dobra sem header, usa o Retry-After e trunca no `max_delay`) passou de
+    primeira, porque é código do upstream.
+- `replica/features.csv`: "AutoThrottle com backoff em bloqueio e Retry-After" e "Detecção de bloqueio + retries
+  customizáveis" passaram de `partial` para `yes`. Parity: 86.8 -> 88.2.
+
+## 2026-11-28: backend de storage adaptativo plugável
+
+- `adaptive.configure(storage=Classe)` troca o SQLite por uma classe própria. A classe:
+  - herda `scrapling.core.storage.StorageSystemMixin`;
+  - implementa `save` e `retrieve`;
+  - recebe `url` no `__init__`.
+- O raspador embrulha a classe numa subclasse com `lru_cache`, porque o upstream recusa classe sem `__wrapped__`.
+  A subclasse aceita o `storage_file` que o upstream passa, descarta esse valor e repassa só a `url`. Fica uma
+  instância por URL, como no `RaspadorStorage`.
+- `configure(db_path)` continua igual e volta ao SQLite se havia backend plugado. Passar os dois, ou nenhum, dá
+  `ValueError`. Uma classe que não herda o mixin, uma classe abstrata ou uma instância no lugar da classe dão
+  `TypeError`. `reset()` volta ao padrão.
+- Todos os pontos que fixavam `RaspadorStorage` passaram a chamar `adaptive.storage_class()` na hora do uso: o
+  `Selector`, o `selector_config()`, as respostas HTTP, o navegador e a integração com Scrapy. Os testes cobrem o
+  `Selector`, o `selector_config` e o HTTP. O navegador e o Scrapy usam a mesma função, mas não têm teste próprio:
+  o Chromium só roda no CI e o Scrapy não é dependência.
+- Isolamento por domínio e thread-safety ficam com o backend do usuário. O README diz isso. Não é risco novo de
+  segurança: o código do backend é do próprio usuário.
+- `test_contract_upstream.py` agora trava também `"url": url` e `storage(**storage_args)` no
+  `Selector.__init__` do upstream, que é do que o embrulho depende.
+- `replica/features.csv`: "Backend de storage plugável" passou de `partial` para `yes`. Parity: 88.2 -> 88.8.
+
+## 2026-11-28: CI do branch de gaps via PR
+
+- O `ci.yml` só roda em push para `main` ou em pull request. O push do branch `claude/raspador-handoff-gaps-b65e4e`
+  (benchmark, hooks, Retry-After e storage plugável) não dispara o CI.
+- Por decisão do dono do repositório, foi aberto um PR do branch para a `main`. Opção reversível: a `main` não
+  muda até o merge.
+- O CI do PR valida também os testes de Chromium, os únicos que cobrem o `browser.py` alterado pelo storage
+  plugável.

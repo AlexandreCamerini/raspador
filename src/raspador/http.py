@@ -16,7 +16,7 @@ from scrapling.fetchers import FetcherSession
 from raspador import robots
 from raspador._hosts import canonical_host
 from raspador._redact import redact, scrub_response
-from raspador.adaptive import RaspadorStorage
+from raspador.adaptive import storage_class
 from raspador.policy import check_headers, check_request_kwargs, default_user_agent
 
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024
@@ -200,7 +200,7 @@ def _session_config(contact: str | None, kwargs: dict[str, Any]) -> dict[str, An
     if not any(k.lower() == "user-agent" for k in headers):
         headers["User-Agent"] = default_user_agent(contact)
     check_headers(headers)
-    selector_config = {"storage": RaspadorStorage, **(kwargs.pop("selector_config", None) or {})}
+    selector_config = {"storage": storage_class(), **(kwargs.pop("selector_config", None) or {})}
     return {
         **kwargs,
         "headers": headers,
