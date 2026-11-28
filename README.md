@@ -217,8 +217,8 @@ quotes.toscrape.com e monta uma tabela."* Se o site negar no robots.txt, o Claud
 explica em vez de insistir.
 
 O servidor oferece estas ferramentas, todas sem evasão: `make_request`, `open_request_session`,
-`session_make_request`, `browser_open`, `browser_fetch`, `browser_network_requests`, `browser_network_request`,
-`list_sessions` e `close_session`. As páginas devolvidas por `make_request`, `session_make_request` e
+`session_make_request`, `browser_open`, `browser_fetch`, `browser_screenshot`, `browser_network_requests`,
+`browser_network_request`, `list_sessions` e `close_session`. As páginas devolvidas por `make_request`, `session_make_request` e
 `browser_fetch` são sanitizadas: elementos ocultos por estilo inline, `hidden`, `aria-hidden`, `<template>`, inputs
 ocultos, metadados, comentários e caracteres invisíveis (largura zero, tags Unicode, controles bidi) são removidos.
 Isso reduz, mas não elimina, o risco de prompt injection: texto escondido por CSS externo, posicionado fora da tela ou
@@ -226,6 +226,12 @@ na cor do fundo passa, e instrução em texto visível também. Já o
 `browser_network_request` devolve o corpo da resposta cru, por exemplo o JSON de uma API, e deve ser tratado como
 conteúdo não confiável. A primeira URL de cada chamada é recusada se apontar para `localhost` ou rede privada, a
 menos que o servidor seja iniciado com `--allow-private`. Dentro do navegador vale a mesma guarda descrita acima.
+
+`browser_screenshot` devolve uma imagem JPEG: a janela visível, a página inteira (cortada em 8.000 px de altura)
+ou um elemento (`css_selector`). A captura usa o mesmo caminho do `browser_fetch`: robots.txt, guarda de rede e
+URL final. Se uma checagem falhar, nenhuma imagem é devolvida. A imagem não passa pelo sanitizador. Texto oculto
+por CSS não aparece, mas texto visível na imagem chega ao modelo como qualquer conteúdo da página. Acima de 2 MB,
+a imagem é recusada (`RSP-M008`).
 
 ## Códigos de erro
 
@@ -246,7 +252,7 @@ menos que o servidor seja iniciado com `--allow-private`. Dentro do navegador va
 | RSP-N001 / N002 / N003 | falha de rede, redirect para endereço interno, resposta maior que o limite (20 MiB) |
 | RSP-B001 / B002 | o Chromium não abriu, ou a página não carregou |
 | RSP-F001 … F004 | crawldir inseguro ou em uso, falha ao gravar, arquivo de estado do navegador ausente |
-| RSP-M001 … M006 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`) |
+| RSP-M001 … M008 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot sem elemento, screenshot acima de 2 MB |
 | RSP-H\<status\> | o servidor respondeu HTTP 4xx/5xx |
 
 ## Limites conhecidos

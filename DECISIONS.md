@@ -262,3 +262,27 @@
   muda até o merge.
 - O CI do PR valida também os testes de Chromium, os únicos que cobrem o `browser.py` alterado pelo storage
   plugável.
+
+## 2026-11-28: MCP browser_screenshot
+
+- A ferramenta nova `browser_screenshot(session_id, url, full_page, css_selector, wait_selector, network_idle,
+  timeout_ms)` devolve uma imagem JPEG (qualidade 70) mais uma nota em texto.
+- Não navega por conta própria. A captura roda no `page_action` do `AsyncBrowserSession.fetch`, então herda robots,
+  guarda de rede por requisição e checagem da URL final. A imagem só sai se o `fetch` voltar sem exceção. Um teste
+  trava esse invariante: erro depois da captura não devolve imagem.
+- Os limites não podem ser mudados pelo modelo:
+  - página inteira cortada em 8.000 px de altura, via `clip`; a altura vem de um `evaluate` com expressão
+    constante, sem dado do modelo;
+  - teto de 2 MB (`RSP-M008`);
+  - `timeout_ms` entre 1 s e 120 s, garantido pelo schema;
+  - `css_selector` validado antes de navegar.
+- Seletor sem elemento dá `RSP-M007`. Status >= 400 dá `RSP-H<status>`, como no `browser_fetch`, e não devolve
+  imagem.
+- A imagem não passa pelo sanitizador. Texto oculto por CSS não aparece nela, mas texto visível chega ao modelo.
+  Isso está registrado no SECURITY, junto da prompt injection, e na nota de retorno.
+- Revisão de segurança independente: nenhum achado com confiança >= 8. A sugestão do teste de invariante foi
+  incorporada.
+- O "observe" do upstream ficou de fora. Por isso a linha do `features.csv` está em `partial`. Parity: 88.8 -> 89.1.
+- Local: o teste de stdio (`test_stdio_de_verdade_lista_as_ferramentas`) sobe o executável do venv principal, que
+  importa o checkout da `main`. Neste worktree ele falha até o merge. O CI usa o pacote do branch. O teste real
+  com Chromium também só roda no CI.
