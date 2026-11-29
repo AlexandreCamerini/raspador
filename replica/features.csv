@@ -86,3 +86,4 @@ Digitação humana com pausas aleatórias usada como camuflagem,stealth,could,ye
 "Ecossistema de patrocinadores (proxies residenciais, APIs de token anti-bot)",ecosystem,could,yes,skip,"parcerias comerciais, não é produto"
 "Docs em 10 idiomas e comunidade (Discord, ~105 mil estrelas)",ecosystem,could,yes,skip,rede e confiança não se clonam; docs só em PT-BR/EN
 Log de auditoria JSONL de decisões de política (C6),policy,should,no,yes,"[M3] exposto pela camada; capacidade nova do raspador, não existe no upstream | M1: AuditLog JSONL, UTC, sem query; testado"
+Painel local de configuração e testes (raspador ui),cli,could,no,yes,"capacidade nova do raspador, não existe no upstream | servidor stdlib em 127.0.0.1 com token, Host e Origin checados; tests/test_webui.py"

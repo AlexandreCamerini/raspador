@@ -369,7 +369,29 @@ def check_spider_class(cls: type) -> None:
     override = getattr(cls, "policy_override", None)
     delay = getattr(cls, "download_delay", MIN_DOWNLOAD_DELAY)
     slots = getattr(cls, "concurrent_requests_per_domain", 1)
-    if override:
+    try:
+        delay_ok = not isinstance(delay, bool) and isinstance(delay, int | float) and math.isfinite(float(delay))
+    except OverflowError:  # int maior que qualquer float
+        delay_ok = False
+    if not delay_ok:
+        # sem override: NaN passa em `delay < 0.5` e o sleep do upstream volta na hora (crawl sem intervalo);
+        # infinito trava o spider. Não é escolha de ritmo, é valor quebrado.
+        raise PolicyError(
+            "RSP-P005",
+            "download_delay",
+            delay,
+            "precisa ser um número finito de segundos.",
+            "use, por exemplo, download_delay = 1.0.",
+        )
+    if isinstance(slots, bool) or not isinstance(slots, int):
+        raise PolicyError(
+            "RSP-P005",
+            "concurrent_requests_per_domain",
+            slots,
+            "precisa ser um número inteiro de requisições simultâneas por domínio.",
+            'use de 1 a 4, ou declare policy_override = "motivo" na classe.',
+        )
+    if isinstance(override, str) and override.strip():
         return
     if delay < MIN_DOWNLOAD_DELAY:
         raise PolicyError(

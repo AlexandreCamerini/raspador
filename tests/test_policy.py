@@ -144,6 +144,40 @@ def test_spider_com_slots_demais_ou_ilimitados_exige_override():
             check_spider_class(type("S", (_Base,), {"concurrent_requests_per_domain": slots}))
 
 
+@pytest.mark.parametrize("delay", [float("nan"), float("inf"), float("-inf"), "1", None, True, 10**400])
+@pytest.mark.parametrize("override", [None, "API interna com cota"])
+def test_delay_que_nao_e_numero_finito_e_recusado_mesmo_com_override(delay, override):
+    """NaN passava em `delay < 0.5` e o sleep do upstream volta na hora: crawl sem intervalo e sem auditoria."""
+    attrs = {"download_delay": delay, "policy_override": override}
+    with pytest.raises(PolicyError) as exc:
+        check_spider_class(type("S", (_Base,), attrs))
+    assert exc.value.code == "RSP-P005"
+    assert exc.value.option == "download_delay"
+
+
+@pytest.mark.parametrize("slots", [1.5, float("nan"), "2", None, True])
+@pytest.mark.parametrize("override", [None, "API interna com cota"])
+def test_slots_que_nao_sao_inteiro_sao_recusados_mesmo_com_override(slots, override):
+    attrs = {"concurrent_requests_per_domain": slots, "policy_override": override}
+    with pytest.raises(PolicyError) as exc:
+        check_spider_class(type("S", (_Base,), attrs))
+    assert exc.value.code == "RSP-P005"
+    assert exc.value.option == "concurrent_requests_per_domain"
+
+
+@pytest.mark.parametrize("override", ["", " ", "\t\n", True, 1, ["motivo"]])
+def test_override_vazio_ou_que_nao_e_texto_nao_libera_o_ritmo(override):
+    with pytest.raises(PolicyError) as exc:
+        check_spider_class(type("S", (_Base,), {"download_delay": 0.1, "policy_override": override}))
+    assert exc.value.code == "RSP-P005"
+
+
+def test_override_libera_zero_slots_e_delay_zero():
+    check_spider_class(
+        type("S", (_Base,), {"download_delay": 0, "concurrent_requests_per_domain": 0, "policy_override": "meu"})
+    )
+
+
 def test_opcoes_de_navegador_permitidas_e_as_de_disfarce_recusadas():
     from raspador.policy import check_browser_kwargs
 

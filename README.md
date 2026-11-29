@@ -264,6 +264,28 @@ a imagem é recusada (`RSP-M008`).
 As ferramentas de texto (`make_request`, `session_make_request`, `browser_fetch`) recusam corpo binário com
 `RSP-M009` em vez de devolver lixo: o MCP não baixa arquivo. Para isso, use a biblioteca.
 
+### Painel local (`raspador ui`)
+
+Para testar sem escrever código, há um painel no navegador:
+
+```bash
+raspador ui --contact mailto:voce@exemplo.com
+```
+
+O comando abre o navegador num endereço como `http://127.0.0.1:53841/#token=...`. São três abas:
+
+- **Ler página:** URL, seletor CSS, formato (Markdown, texto ou HTML), limite de caracteres, timeout e, com o
+  Chromium, JavaScript e Shadow DOM aberto. Mostra o status, a URL final, o tempo e o conteúdo sanitizado. Uma recusa
+  aparece com o código `RSP-...`, o motivo e o que fazer em vez disso.
+- **Política do spider:** valida `download_delay`, `concurrent_requests_per_domain`, `crawl_strategy`,
+  `max_retry_after`, `robots_txt_obey` e `policy_override` com a mesma checagem da definição da classe, sem buscar
+  nada na rede, e devolve a classe pronta para colar.
+- **Ambiente:** versão, User-Agent efetivo, contato e limites.
+
+O painel escuta só em `127.0.0.1` e exige o token do endereço em cada chamada. Ele só faz GET e recusa `localhost` e
+rede privada, a menos que seja iniciado com `--allow-private`. Opções: `--port` (padrão: uma livre) e
+`--no-browser` (só mostra o endereço). Ctrl-C encerra.
+
 ## Códigos de erro
 
 | Código | Significado |
@@ -272,7 +294,7 @@ As ferramentas de texto (`make_request`, `session_make_request`, `browser_fetch`
 | RSP-P002 | opção de evasão (impersonate, stealth, solver, impressão digital) |
 | RSP-P003 | header de disfarce, nome de header fora do padrão HTTP, ou credencial em header que vazaria (`Proxy-Authorization`) |
 | RSP-P004 | tentativa de desligar o robots.txt |
-| RSP-P005 | `download_delay` abaixo de 0,5 s ou `concurrent_requests_per_domain` fora de 1 a 4, sem `policy_override` |
+| RSP-P005 | `download_delay` abaixo de 0,5 s ou `concurrent_requests_per_domain` fora de 1 a 4, sem `policy_override`; `download_delay` que não é número finito ou slots que não são inteiro, mesmo com override |
 | RSP-P006 | rotação de proxy, proxy por request, pool com navegador, ou dois proxies para o mesmo domínio na mesma execução |
 | RSP-P007 | sessão criada com os padrões de disfarce do upstream (use `http.spider_session()`) |
 | RSP-P009 | CDP remoto público (navegador de terceiros) |
