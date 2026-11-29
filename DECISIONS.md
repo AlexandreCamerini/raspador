@@ -391,3 +391,90 @@
   - o socket tem timeout de 30 s;
   - HEAD passa pelos mesmos portões;
   - há testes novos para a guarda rodar antes de abrir o navegador e para host que resolve para rede privada.
+
+## 2026-11-29: guarda de rede nos saltos de redirect do navegador (proxy de saída)
+
+- Problema: no Playwright 1.64.1, para requisição com `redirectedFrom` o driver manda `Fetch.continueRequest` sozinho
+  (código do `crNetworkManager` no `coreBundle.js`), antes de o Python receber qualquer evento. Saltos 3xx não
+  passavam por `route_decision`/`internal_by_dns` nem pelo robots. Reproduzido com Chromium real: a navegação para
+  um 302 interno chegava ao destino antes do `RSP-N002`, e o `fetch` da página com redirect para outro host interno
+  chegava sem checagem. Com a página numa origem pública, o próprio Chromium (Local Network Access) recusa o
+  `fetch` para loopback, então o teste do cenário 2 usa origem em loopback para não depender disso.
+- Opções avaliadas:
+  - Abortar em `page.on("request")` quando `redirected_from` for interno: descartada. O evento chega depois de o
+    driver continuar a requisição, e `Request` não tem abort. O GET já saiu.
+  - `route.fetch(max_redirects=0)` seguindo a cadeia na mão: descartada. Só guarda o primeiro salto que o
+    navegador refaz, o seguinte é continuado de novo pelo driver. Também tira as requisições do navegador.
+  - Proxy de saída local por contexto: escolhida. É o único ponto que vê toda conexão antes de abrir.
+- Como ficou: `raspador.egress.EgressProxy` (asyncio numa thread própria, serve sync e async) em 127.0.0.1, porta
+  aleatória, credencial aleatória por sessão via auth de proxy do Playwright. Ele vai no `new_context(proxy=...)`
+  (vale para `load_state` e `cdp_url` local), com `bypass="<-loopback>"` explícito para localhost e 127.0.0.1
+  passarem pelo proxy mesmo com `PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK`. A decisão é
+  `browser.egress_verdict`, função pura com a mesma regra do `route_decision` (host alvo isento, `allow_private`,
+  `blocked_domains`). Ela resolve uma vez, e o proxy conecta só aos IPs checados.
+  - Recusa: 403 no CONNECT, conexão fechada sem resposta no HTTP em texto. A sessão traduz a falha de navegação
+    para `RSP-N002` quando o proxy recusou um destino interno.
+  - HTTP em texto: uma requisição por conexão (`Connection: close` nos dois sentidos), porque o Chromium
+    reaproveita a conexão com o proxy entre hosts.
+- Ganho:
+  - Fecha os dois cenários antes do GET.
+  - Fecha DNS rebinding no navegador (efeito colateral do IP fixado).
+  - Popups, workers e WebSocket ficam na mesma guarda.
+  - A credencial do `proxy=` do usuário sai do argv do Chromium: o proxy de saída encadeia http, https, socks5 e
+    socks5h.
+- Custo:
+  - Todo byte da página passa por Python, o que custa vazão em páginas pesadas.
+  - Uma conexão por requisição em HTTP sem TLS.
+  - O 407 inicial dobra a primeira conexão.
+  - Mais uma peça para morrer. Se o proxy cai, o navegador perde a rede, ou seja, falha fechada.
+- Onde quebra:
+  - `cdp_url` fora do loopback agora é `RSP-B003`: o 127.0.0.1 do proxy é o da outra máquina. Antes era aceito em
+    rede privada. É mudança de comportamento, escolhida em vez de documentar um furo.
+  - Proxy socks4/socks4a no navegador também vira `RSP-B003` (não encadeado).
+  - Com `proxy=` http(s) ou socks5h, o proxy do usuário resolve o destino, e o rebinding volta a ser possível do
+    lado dele.
+  - Em HTTPS o proxy só vê `host:porta`: o robots de saltos intermediários não é checado, só o da URL final.
+    Registrado no SECURITY.md.
+- Testes:
+  - `tests/test_browser_redirect_guard.py`: decisão pura e `RSP-B003`, que rodam no sandbox.
+  - Proxy sem Chromium (407, recusa sem conectar, IP checado, `Connection: close`, túnel, encadeamento com a
+    credencial do usuário, cabeçalho gigante), marcado `localnet`.
+  - Chromium real nos dois cenários, síncrono e assíncrono, mais `allow_private` e página real pelo proxy, marcado
+    `chromium` + `localnet`.
+  - Os quatro testes de cenário falharam antes da correção, com o canário recebendo `/meta-data` e `/api`, e
+    passam depois. O teste do C4 (proxy com Basic auth) continua verde pelo encadeamento.
+- Revisão de segurança independente, antes do commit, achou um bypass com confiança 8, já corrigido.
+  - O host alvo era isento pelo nome, e o proxy resolvia de novo a cada conexão. Um alvo com TTL 0 que, depois da
+    checagem, passasse a apontar para 127.0.0.1 levaria a página (ou o MCP, sem `allow_private`) à rede interna.
+  - Agora `pin_target` resolve o alvo uma vez por fetch, e o proxy usa só esses IPs para ele.
+  - No MCP (`public_target=True`), o alvo que resolve para interno no pin é recusado (`RSP-N002`). Isso fecha também
+    a janela entre o `check_public_url` e a conexão.
+  - Teste com Chromium: o alvo é consultado no DNS uma vez só, inclusive para os recursos da própria página.
+- Correções dos demais achados da mesma revisão:
+  - WebRTC (confiança 6): o UDP do STUN/ICE sai fora de qualquer proxy. O launch passou a ter
+    `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, e um teste com canário UDP trava isso. É guarda de
+    rede, não disfarce: o User-Agent e o resto da identificação não mudam. O `block_webrtc` do upstream continua
+    recusado como opção de usuário. Com `cdp_url` local, a flag vale só se o seu Chromium foi aberto com ela.
+  - Popup que sobrevivia ao fetch: ele usaria a isenção de rede do próximo alvo. As páginas abertas durante o
+    fetch fecham junto com ela.
+  - Conexões penduradas: prazo para o cabeçalho de resposta (150 s), túnel ocioso (300 s) e veredito/DNS (30 s),
+    mais um teto de 256 conexões simultâneas.
+  - Ficou em aberto, sem confirmação (confiança 4): tráfego do Chromium que não é da página (busca de AIA/OCSP do
+    verificador de certificado) pode sair pelo contexto de rede do sistema, sem o proxy por contexto. Registrado no
+    SECURITY.md.
+- Segunda passada da revisão, sobre as correções.
+  - Sem bypass no MCP nem na sessão síncrona.
+  - Na sessão async com fetches simultâneos (confiança 7), alvo e IPs eram atributos globais regravados entre
+    `await`s. Com isso, a página de um alvo podia receber os IPs internos fixados de outro.
+    - Agora há um mapa `host -> (IPs fixados, fetches em curso)`, protegido por lock e lido pela thread do proxy.
+    - O host que é alvo de um fetch em curso usa os IPs dele; qualquer outro passa pela checagem completa.
+  - Os popups passaram a ser rastreados pela página de origem (`page.on("popup")`, recursivo), e não pela diferença
+    das páginas do contexto. Assim um fetch não fecha a página de outro fetch simultâneo.
+  - Ficam registrados no SECURITY.md:
+    - a isenção pelo nome do alvo de outro fetch em curso, que dá leitura cega sem CORS;
+    - o Spider com navegador seguindo link para nome interno, igual ao Spider HTTP;
+    - a thread presa num DNS que não responde.
+- O item "Redirect dentro do navegador não passa pela guarda", registrado como pendente na entrada do painel, saiu dos
+  riscos do SECURITY.md e foi para "Corrigido depois da 0.1.2". O painel com JavaScript ligado usa a mesma sessão de
+  navegador e herda a correção.
+

@@ -331,7 +331,7 @@ def test_ler_com_js_usa_o_navegador_guardado(monkeypatch):
         {"url": "https://ex.com/app", "js": True, "pierce_shadow": True, "timeout": 10},
     )
     assert j["ok"] is True and j["conteudo"] == "renderizado"
-    assert chamadas[0] == ("init", "mailto:a@b.c", {"allow_private": False})
+    assert chamadas[0] == ("init", "mailto:a@b.c", {"allow_private": False, "public_target": True})
     assert chamadas[1] == ("fetch", "https://ex.com/app", {"timeout": 10_000, "pierce_shadow": True})
 
 

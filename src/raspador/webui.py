@@ -303,7 +303,8 @@ class Painel:
                 if not self._navegador.acquire(blocking=False):
                     return _erro_rsp(None, "o navegador está ocupado com outra leitura.", "tente de novo em instantes.")
                 try:
-                    with _browser_session()(self.contact, allow_private=self.allow_private) as b:
+                    # public_target: o alvo é conferido de novo no IP que o proxy de saída vai usar (rebinding)
+                    with _browser_session()(self.contact, allow_private=self.allow_private, public_target=True) as b:
                         page = b.fetch(url, timeout=timeout * 1000, pierce_shadow=pierce)
                 finally:
                     self._navegador.release()
