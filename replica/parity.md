@@ -7,8 +7,8 @@ Score gerado por `parity.py replica/features.csv`; números abaixo são a saída
 
 | métrica | valor |
 | --- | --- |
-| Overall | 90.5 / 100 (= feature score; não há layout) |
-| Feature score | 90.5 (74 features pontuadas; 10 skip de evasão e 2 de rede/comunidade fora) |
+| Overall | 91.1 / 100 (= feature score; não há layout) |
+| Feature score | 91.1 (74 features pontuadas; 10 skip de evasão e 2 de rede/comunidade fora) |
 | Must-haves | 25 de 25 |
 | Layout score | n/a: biblioteca + CLI + MCP, sem tela. `imgdiff.py` não se aplica |
 | Bugs abertos | 0 de qualquer severidade (bugs.md: BUG-001 a 009 fixed; C3, C4, C5 fechados) |
@@ -16,7 +16,7 @@ Score gerado por `parity.py replica/features.csv`; números abaixo são a saída
 Correção da matriz nesta rodada: três linhas de parsing (TextHandler/AttributesHandler, `find_similar`, geração de
 seletor CSS/XPath) estavam `no` embora funcionem via `raspador.Selector`, que herda o parser do upstream. Agora têm
 teste de contrato e estão `yes`. Efeito: 80.3 → 84.2; depois o ProxyPool v1 (ProxyRotator `partial`) levou a 84.9.
-Em 2026-11-28 o benchmark de parsing (`benchmarks/parsing.py`, travado em `tests/test_benchmark_parsing.py`) virou `yes`: 84.9 → 86.2; os testes dos lifecycle hooks (`tests/test_lifecycle_hooks.py`) levaram a 86.8; o Retry-After próprio e a caracterização do AutoThrottle (`tests/test_retry_after.py`), a 88.2; o backend de storage plugável (`adaptive.configure(storage=...)`), a 88.8; o MCP `browser_screenshot` (`partial`, sem observe), a 89.1; o download de arquivos pelo navegador (`tests/test_browser_download.py`), a 89.8; o `pierce_shadow` (`tests/test_shadow_dom.py`), a 90.5. Nada foi marcado `yes` sem teste.
+Em 2026-11-28 o benchmark de parsing (`benchmarks/parsing.py`, travado em `tests/test_benchmark_parsing.py`) virou `yes`: 84.9 → 86.2; os testes dos lifecycle hooks (`tests/test_lifecycle_hooks.py`) levaram a 86.8; o Retry-After próprio e a caracterização do AutoThrottle (`tests/test_retry_after.py`), a 88.2; o backend de storage plugável (`adaptive.configure(storage=...)`), a 88.8; o MCP `browser_screenshot` (`partial`, sem observe), a 89.1; o download de arquivos pelo navegador (`tests/test_browser_download.py`), a 89.8; o `pierce_shadow` (`tests/test_shadow_dom.py`), a 90.5; a estratégia BFS/DFS (`crawl_strategy`, `tests/test_crawl_strategy.py`), a 91.1. Nada foi marcado `yes` sem teste.
 
 ## Verdict
 
@@ -33,7 +33,7 @@ com permissão. "Better than the original" não se aplica: `/replica-entrepreneu
 - fetch-http                    84.2  (8 features)
 - cli                           90.9  (5 features)
 - templates                     93.8  (5 features)
-- spiders                       94.3  (15 features)
+- spiders                       97.1  (15 features)
 - fetch-browser                100.0  (12 features)
 - parsing                      100.0  (11 features)
 - adaptive                     100.0  (3 features)
@@ -51,7 +51,6 @@ com permissão. "Better than the original" não se aplica: `/replica-entrepreneu
 - [could] mcp: MCP: browser_evaluate (JS na página), no  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession;)
 - [could] mcp: MCP: save/load de estado do navegador, no  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession;)
 - [could] mcp: MCP: transporte HTTP streamable com autenticação, no  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession; should→could: MCP adiado para M4)
-- [could] spiders: Estratégia BFS/DFS, no  ([M4] exposto pela camada;)
 - [could] spiders: uvloop opcional, no  ([M4] exposto pela camada;)
 - [could] integration: Decorador scrapling_response para callbacks do Scrapy (S14), partial  ([M4] exposto pela camada; | M4: reexport com storage do raspador; teste pula sem Scrapy instalado (o upstream exige Scrapy))
 - [could] mcp: MCP: browser_extract (snapshot com refs, HTML, Markdown, texto, busca por regex), partial  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession; should→could: MCP adiado para M4 | M4: browser_fetch devolve markdown/html/text sanitizado com seletor; snapshot com refs de elemento não feito)
@@ -111,4 +110,4 @@ na primeira tela (feito: README, seção de abertura).
 5. ~~ProxyRotator~~ decidido: `raspador.ProxyPool` v1 com afinidade estática por eTLD+1, sem failover (`partial`);
    rotação por request e troca por bloqueio seguem proibidas (P006). Próximo candidato no lugar: MCP `screenshot`, feito em 2026-11-28 como `browser_screenshot` (`partial`).
 
-Depois disso, entre os could: MCP `screenshot` (feito), download pelo navegador (feito em 2026-11-28; ver DECISIONS) e Shadow DOM (feito; ver DECISIONS).
+Depois disso, entre os could: MCP `screenshot` (feito), download pelo navegador (feito em 2026-11-28; ver DECISIONS), Shadow DOM (feito; ver DECISIONS) e BFS/DFS (feito; ver DECISIONS).

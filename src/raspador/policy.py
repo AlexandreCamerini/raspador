@@ -23,6 +23,7 @@ USER_AGENT_PREFIX = "raspador/"
 _HEADER_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")  # token da RFC 9110
 MIN_DOWNLOAD_DELAY = 0.5
 MAX_SLOTS_PER_DOMAIN = 4
+CRAWL_STRATEGIES = ("bfs", "dfs")
 
 # Kwargs aceitos numa requisição HTTP (avulsa, de sessão ou de Request em spider).
 ALLOWED_REQUEST_KWARGS = frozenset(
@@ -354,6 +355,16 @@ def check_spider_class(cls: type) -> None:
             teto,
             "precisa ser um número finito de segundos, >= 0; acima dele o domínio para em vez de esperar.",
             "use, por exemplo, max_retry_after = 300.0.",
+        )
+    estrategia = getattr(cls, "crawl_strategy", "bfs")
+    if not isinstance(estrategia, str) or estrategia not in CRAWL_STRATEGIES:
+        # sem override: o upstream recusaria com ValueError cru só no start(); aqui falha na definição da classe
+        raise PolicyError(
+            "RSP-P011",
+            "crawl_strategy",
+            estrategia,
+            "a fila só conhece 'bfs' (por nível) e 'dfs' (fundo primeiro), em minúsculas.",
+            'use crawl_strategy = "bfs" (padrão) ou crawl_strategy = "dfs".',
         )
     override = getattr(cls, "policy_override", None)
     delay = getattr(cls, "download_delay", MIN_DOWNLOAD_DELAY)

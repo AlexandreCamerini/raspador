@@ -186,8 +186,12 @@ retries incluídos), o domínio para. Quando a resposta de bloqueio traz `Retry-
 spider não manda nada a esse domínio antes do prazo, com ou sem autothrottle. Se o pedido passar de
 `max_retry_after` (padrão 300 s), o domínio para em vez de esperar. Valor ilegível, como `nan`, é ignorado.
 
+A ordem da fila é `crawl_strategy = "bfs"` (padrão, por nível) ou `"dfs"` (desce no ramo antes de voltar); a
+prioridade do request vence a estratégia, e a retomada pelo `crawldir` mantém a ordem. Os limites de ritmo não
+mudam. Outro valor dá `RSP-P011` na definição da classe, mesmo com `policy_override`.
+
 Durante a execução, recusas da política, robots.txt negado ou ilegível e domínios parados vão para `audit.jsonl`,
-no `crawldir` ou em `audit_path`. Sem nenhum dos dois, nada é gravado. Recusas na definição da classe (P004, P005)
+no `crawldir` ou em `audit_path`. Sem nenhum dos dois, nada é gravado. Recusas na definição da classe (P004, P005, P011)
 são lançadas antes do spider existir e não entram no arquivo. O arquivo registra a URL sem query string, fragmento
 nem credencial.
 
@@ -273,6 +277,7 @@ As ferramentas de texto (`make_request`, `session_make_request`, `browser_fetch`
 | RSP-P007 | sessão criada com os padrões de disfarce do upstream (use `http.spider_session()`) |
 | RSP-P009 | CDP remoto público (navegador de terceiros) |
 | RSP-P010 | regra do ProxyPool (esquema, TLS, credencial do site na sessão do pool) |
+| RSP-P011 | `crawl_strategy` diferente de `"bfs"` ou `"dfs"` |
 | RSP-R001 | o robots.txt nega a URL |
 | RSP-R002 | o robots.txt não pôde ser lido (rede, proxy ou 5xx); o site fica fechado por 5 min |
 | RSP-U001 / U002 / U003 | URL, seletor CSS ou proxy inválido |

@@ -46,7 +46,7 @@ Streaming de itens: async for item in spider.stream(),spiders,should,yes,yes,[M3
 "Várias sessões por spider roteadas por sid, start lazy",spiders,should,yes,yes,"[M3] exposto pela camada; | M3: HTTP + navegador do raspador no mesmo spider; validação por request testada offline; render e follow no spider verificado com Chromium real fora do sandbox em 2026-11-26 (29 passed, 0 skipped)"
 "Lifecycle hooks: on_start, on_close, on_error, on_scraped_item",spiders,should,yes,yes,[M3] exposto pela camada; | M3: on_scraped_item testado; on_start/on_close/on_error sem teste próprio | hooks: ordem; resuming; recusas da camada no on_error em tests/test_lifecycle_hooks.py
 Filtro de domínios permitidos,spiders,must,yes,yes,"[M1] exposto pela camada; código novo: upstream não filtra start_requests, retry nem redirects; redirects viram Request validado | M1: allowed_domains vale para start_requests, retry e cada salto de redirect; testado"
-Estratégia BFS/DFS,spiders,could,yes,no,[M4] exposto pela camada;
+Estratégia BFS/DFS,spiders,could,yes,yes,"[M4] exposto pela camada; crawl_strategy bfs ou dfs na classe; valor inválido dá RSP-P011 na definição (sem override); ordem, prioridade, retomada do checkpoint e Retry-After testados em tests/test_crawl_strategy.py"
 uvloop opcional,spiders,could,yes,no,[M4] exposto pela camada;
 CrawlSpider com Rules e LinkExtractor (S08),templates,should,yes,yes,"[M3] exposto pela camada; | M3: herança com padrões do raspador; regras, robots e domínio testados"
 "SitemapSpider (sitemap index, robots.txt, alternates)",templates,should,yes,yes,[M3] exposto pela camada; | M3: sitemap lido e robots respeitado; testado

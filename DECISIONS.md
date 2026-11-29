@@ -335,3 +335,21 @@
   `<template>`, `hidden`, `display:none` e `aria-hidden` dentro de `<shadow-root>`, e nada escapou. O teste do MCP
   passou a travar esses casos. Fica em aberto, com confiança 4: quando o snapshot falha, o chamador recebe o DOM
   sem os shadow roots, e o aviso só aparece no log.
+
+## 2026-11-28: Estratégia BFS/DFS (crawl_strategy)
+
+- O que mudou: `crawl_strategy: ClassVar[Literal["bfs", "dfs"]] = "bfs"` no `raspador.Spider`. O engine do upstream
+  já lê `getattr(spider, "crawl_strategy", "bfs")` e o scheduler ordena por (prioridade, contador), com contador
+  crescente no BFS e decrescente no DFS. A camada só declara e valida. Um teste de contrato trava o `getattr` do
+  engine, o `ValueError` do scheduler e o `reversed(...)` da retomada no DFS.
+- Validação em `check_spider_class`, com código próprio `RSP-P011`, antes do retorno do `policy_override`: a opção
+  não afrouxa nenhum limite, então não há motivo para override. Sem isso, o valor inválido só estourava como
+  `ValueError` cru no `start()`. Só a string exata `"bfs"` ou `"dfs"` passa (`"BFS"`, `None`, `True` e lista são
+  recusados). `RSP-P008` ficou de fora porque está reservado no design para o aviso de offsite.
+- O DFS não toca o ritmo: `download_delay`, 1 slot por domínio e o Retry-After próprio valem igual, e há teste para
+  cada um. Prioridade maior continua saindo primeiro nas duas estratégias.
+- Testes com site falso (`tests/test_crawl_strategy.py`): ordem exata BFS e DFS numa árvore de dois níveis,
+  prioridade, pausa e retomada pelo `crawldir` nas duas estratégias (a sequência final é igual à de um crawl sem
+  pausa) e um 503 com Retry-After no meio de um ramo DFS. O retry do upstream sai com `priority - 1`, ou seja,
+  depois de toda a fila de prioridade 0, também no DFS; o teste trava essa sequência. Os testes de ordem passaram já no vermelho, porque
+  caracterizam o upstream; os de política e do padrão falharam primeiro. Parity: 90.5 -> 91.1.
