@@ -12,6 +12,8 @@ adaptador renderiza JavaScript e devolve o mesmo `Response` do Scrapling, com:
 - Arquivo: corpo não-HTML (imagem, JSON, texto) volta cru, como no conversor do upstream; anexo que o Chromium
   baixa (`Content-Disposition: attachment`, PDF) é lido do disco do download, depois da checagem da URL final e
   do robots, e apagado em seguida. O tamanho declarado é conferido antes de esperar o corpo.
+- `pierce_shadow=True`: o HTML inclui os shadow roots abertos (`<shadow-root>`), com o snapshot em JS constante do
+  upstream. Root fechado não aparece: lê-lo exigiria `init_script`, que a política recusa.
 
 `page_setup` e `page_action` recebem a página crua do Playwright: o modelo de ameaça é acidente, não sabotagem.
 """
@@ -20,13 +22,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
-from scrapling.engines.toolbelt.convertor import ResponseFactory
+from scrapling.engines.toolbelt.convertor import SHADOW_SNAPSHOT_JS, ResponseFactory
 from scrapling.engines.toolbelt.custom import Response
 
 from raspador import http as http_mod
@@ -43,6 +46,8 @@ from raspador.http import (
 from raspador.policy import PolicyError, check_browser_kwargs, default_user_agent
 
 __all__ = ["AsyncBrowserSession", "BrowserSession", "BrowserUnavailable", "fetch"]
+
+log = logging.getLogger("raspador")
 
 DEFAULT_TIMEOUT_MS = 30_000
 # Mesmo conjunto que o upstream descarta com disable_resources.
@@ -260,6 +265,11 @@ def _download_meta(nav: Any, dl: Any) -> tuple[Any, dict[str, str]]:
     return nav, headers
 
 
+def _shadow_html(snapshot: Any) -> str | None:
+    """O snapshot do upstream devolve o HTML ou null (página sem shadow root aberto). Outro tipo é ignorado."""
+    return snapshot if isinstance(snapshot, str) and snapshot else None
+
+
 def _main_navigation(page: Any, response: Any) -> bool:
     try:
         return response.frame == page.main_frame and response.request.is_navigation_request()
@@ -285,6 +295,7 @@ class _Options:
         self.extra_headers: dict[str, str] = {**(merged.get("headers") or {}), **(merged.get("extra_headers") or {})}
         self.selector_config: dict[str, Any] | None = merged.get("selector_config")
         self.max_bytes: int | None = merged.get("max_bytes", DEFAULT_MAX_BYTES)
+        self.pierce_shadow: bool = bool(merged.get("pierce_shadow", False))
         self.wait_until: Literal["commit", "domcontentloaded"] = "domcontentloaded" if self.load_dom else "commit"
 
 
@@ -535,7 +546,7 @@ class BrowserSession:
             content: str | bytes = nav.body()
             encoding = _encoding(headers)
         else:
-            content, encoding = page.content(), "utf-8"
+            content, encoding = self._html(page, opts), "utf-8"
         return build_response(
             final_url,
             content,
@@ -546,6 +557,17 @@ class BrowserSession:
             opts.selector_config,
             encoding=encoding,
         )
+
+    def _html(self, page: Any, opts: _Options) -> str:
+        if opts.pierce_shadow:
+            try:
+                snapshot = _shadow_html(page.evaluate(SHADOW_SNAPSHOT_JS))
+            except Exception as e:
+                log.warning("snapshot do Shadow DOM falhou, usando o HTML da página: %s", e)
+                snapshot = None
+            if snapshot:
+                return snapshot
+        return page.content()
 
     def _from_download(self, dl: Any, url: str, nav: Any, opts: _Options) -> Response:
         """Anexo: a navegação virou download. A URL final passa pela guarda e pelo robots antes de o arquivo ser
@@ -689,7 +711,7 @@ class AsyncBrowserSession(BrowserSession):
             content: str | bytes = await nav.body()
             encoding = _encoding(headers)
         else:
-            content, encoding = await page.content(), "utf-8"
+            content, encoding = await self._html_async(page, opts), "utf-8"
         return build_response(
             final_url,
             content,
@@ -700,6 +722,17 @@ class AsyncBrowserSession(BrowserSession):
             opts.selector_config,
             encoding=encoding,
         )
+
+    async def _html_async(self, page: Any, opts: _Options) -> str:
+        if opts.pierce_shadow:
+            try:
+                snapshot = _shadow_html(await page.evaluate(SHADOW_SNAPSHOT_JS))
+            except Exception as e:
+                log.warning("snapshot do Shadow DOM falhou, usando o HTML da página: %s", e)
+                snapshot = None
+            if snapshot:
+                return snapshot
+        return await page.content()
 
     async def _from_download_async(self, dl: Any, url: str, nav: Any, opts: _Options) -> Response:
         """Como `_from_download`; aqui a espera pelo fim do download tem o mesmo teto de `timeout`."""

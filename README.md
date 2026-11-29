@@ -132,6 +132,12 @@ guarda. O robots.txt é checado antes de abrir a aba e de novo na URL final, se 
 mudou. `BrowserSession(check_robots=False)` pula a checagem prévia: é o
 que o spider usa, porque o engine já consultou o robots.txt antes.
 
+Web components com Shadow DOM aberto: `b.fetch(url, pierce_shadow=True)` (na CLI, `raspador fetch --pierce-shadow`;
+no MCP, `browser_fetch` com `pierce_shadow`) devolve o HTML com cada shadow root dentro de um elemento
+`<shadow-root>`, e os seletores CSS e XPath passam a enxergá-lo. O snapshot é o mesmo JavaScript constante do
+Scrapling. Shadow root fechado (`mode: 'closed'`) não aparece, como no Scrapling: lê-lo exigiria injetar script na
+página antes de ela carregar, e o raspador não injeta script.
+
 Arquivos também vêm pelo navegador. Um corpo que não é HTML (imagem, JSON, texto) volta cru em `page.body`, com o
 status e os headers da resposta, como no Scrapling. Um anexo que o Chromium baixa (`Content-Disposition:
 attachment`, PDF) é lido do disco do download e apagado em seguida:
