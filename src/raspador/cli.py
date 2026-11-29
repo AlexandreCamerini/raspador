@@ -366,6 +366,7 @@ def ler_cmd(url: str, output: str, css_selector: str | None, js: bool, contact: 
 @click.option("--wait-selector", help="Espera este seletor aparecer antes de ler a página.")
 @click.option("--network-idle", is_flag=True, help="Espera a rede ficar ociosa.")
 @click.option("--disable-resources", is_flag=True, help="Não carrega imagens, fontes, mídia e CSS.")
+@click.option("--pierce-shadow", is_flag=True, help="Inclui o conteúdo de Shadow DOM aberto (web components).")
 @click.option("--timeout", default=30, show_default=True, help="Timeout em segundos.")
 @click.option("--locale", help="Locale do navegador, ex.: pt-BR.")
 @click.option(
@@ -385,6 +386,7 @@ def fetch_cmd(
     wait_selector: str | None,
     network_idle: bool,
     disable_resources: bool,
+    pierce_shadow: bool,
     timeout: int,
     locale: str | None,
     proxy: str | None,
@@ -405,6 +407,7 @@ def fetch_cmd(
         "timeout": timeout * 1000,
         "network_idle": network_idle,
         "disable_resources": disable_resources,
+        "pierce_shadow": pierce_shadow,
     }
     if wait_selector:
         kwargs["wait_selector"] = wait_selector

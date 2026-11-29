@@ -256,6 +256,8 @@ ALLOWED_BROWSER_KWARGS = frozenset(
         "headers",
         "selector_config",
         "max_bytes",
+        # snapshot do Shadow DOM aberto, com o JS constante do upstream: lê a página, não altera o navegador
+        "pierce_shadow",
     }
 )
 

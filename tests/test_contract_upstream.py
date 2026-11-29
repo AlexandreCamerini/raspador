@@ -193,3 +193,10 @@ def test_fetchersession_monta_config_pelos_slots_e_aceita_troca_de_classe():
     sessao = FetcherSession(**_session_config(None, {"proxy": "http://p.exemplo:8080"}))
     sessao.__class__ = _PinnedFetcherSession
     assert sessao._default_proxy == "http://p.exemplo:8080"
+
+
+def test_snapshot_de_shadow_dom_do_upstream_existe_e_so_le_root_aberto():
+    """`pierce_shadow` usa o JS constante do upstream; ele lê `node.shadowRoot`, que é null em root fechado."""
+    from scrapling.engines.toolbelt.convertor import SHADOW_SNAPSHOT_JS
+
+    assert "node.shadowRoot" in SHADOW_SNAPSHOT_JS and "attachShadow" not in SHADOW_SNAPSHOT_JS

@@ -315,3 +315,23 @@
 - Revisão de segurança independente: nenhum achado com confiança >= 7. Dois ajustes de confiança baixa foram
   incorporados: o anexo só usa status e headers da resposta com a mesma URL do download, e um download sem
   Content-Type sai como `application/octet-stream`, para o MCP nunca convertê-lo em texto.
+
+## 2026-11-28: Shadow DOM (pierce_shadow)
+
+- O que mudou: `pierce_shadow=True` em `BrowserSession.fetch` e `AsyncBrowserSession.fetch`, `raspador fetch
+  --pierce-shadow` e o parâmetro `pierce_shadow` do MCP `browser_fetch`. O HTML devolvido inclui cada shadow root
+  aberto dentro de `<shadow-root>`.
+- O snapshot é o `SHADOW_SNAPSHOT_JS` do upstream, importado e não copiado. É JS constante, sem dado do chamador nem
+  do modelo, e só lê o DOM. Um teste de contrato trava a existência dele.
+- `pierce_shadow` entrou na allowlist de opções do navegador. `init_script` continua recusado.
+- Shadow root fechado não é lido. O upstream 0.5.1 também não lê: o snapshot usa `node.shadowRoot`, que é null nesse
+  caso. Ler exigiria interceptar `attachShadow` com script injetado antes da página carregar, o mesmo gancho do
+  patch de fingerprint. A linha do `features.csv` virou `yes`, com essa nota.
+- Falha no `evaluate`, página sem shadow root ou retorno que não é string caem no `page.content()`, como no upstream.
+- No MCP, o conteúdo do shadow root passa pelo mesmo sanitizador. Um teste confirma que um `hidden` dentro dele some.
+- O teste real com Chromium (root aberto lido, fechado ausente, síncrono e assíncrono) só roda no CI. Parity:
+  89.8 -> 90.5.
+- Revisão independente: nenhum achado com confiança >= 6. Ela também rodou o sanitizador contra `<style>`,
+  `<template>`, `hidden`, `display:none` e `aria-hidden` dentro de `<shadow-root>`, e nada escapou. O teste do MCP
+  passou a travar esses casos. Fica em aberto, com confiança 4: quando o snapshot falha, o chamador recebe o DOM
+  sem os shadow roots, e o aviso só aparece no log.

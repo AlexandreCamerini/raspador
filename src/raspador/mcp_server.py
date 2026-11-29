@@ -260,11 +260,13 @@ def build_server(contact: str | None = None, allow_private: bool = False, allow_
         css_selector: str | None = None,
         max_chars: MaxChars = DEFAULT_MAX_CHARS,
         timeout_ms: TimeoutMs = 30_000,
+        pierce_shadow: bool = False,
     ) -> str:
-        """Abre a URL no navegador da sessão e devolve o conteúdo renderizado e sanitizado."""
+        """Abre a URL no navegador da sessão e devolve o conteúdo renderizado e sanitizado. `pierce_shadow` inclui
+        o conteúdo de Shadow DOM aberto (web components)."""
         await _target(url, css_selector)
         session = _get(session_id, "browser")["session"]
-        kw: dict[str, Any] = {"network_idle": network_idle, "timeout": timeout_ms}
+        kw: dict[str, Any] = {"network_idle": network_idle, "timeout": timeout_ms, "pierce_shadow": pierce_shadow}
         if wait_selector:
             kw["wait_selector"] = wait_selector
         page = await _guarded(lambda: session.fetch(url, **kw))
