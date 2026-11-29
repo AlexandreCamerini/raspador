@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel do raspador</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="topo">
+  <div class="marca">
+    <span class="nome">raspador</span>
+    <span class="sub">painel local</span>
+  </div>
+  <p class="regras">robots.txt sempre · User-Agent identificado · sem evasão anti-bot</p>
+</header>
+
+<div id="sem-token" class="alerta erro" hidden>
+  <strong>Sem token.</strong> Abra o painel pelo endereço completo que o comando <code>raspador ui</code> mostrou no
+  terminal (ele termina em <code>#token=...</code>).
+</div>
+
+<nav class="abas" role="tablist" aria-label="Seções">
+  <button role="tab" id="aba-ler" aria-controls="painel-ler" aria-selected="true">Ler página</button>
+  <button role="tab" id="aba-politica" aria-controls="painel-politica" aria-selected="false" tabindex="-1">Política do spider</button>
+  <button role="tab" id="aba-ambiente" aria-controls="painel-ambiente" aria-selected="false" tabindex="-1">Ambiente</button>
+</nav>
+
+<main>
+  <section id="painel-ler" role="tabpanel" aria-labelledby="aba-ler">
+    <form id="form-ler" class="cartao" novalidate>
+      <div class="campo largo">
+        <label for="ler-url">URL</label>
+        <input id="ler-url" type="url" required placeholder="https://quotes.toscrape.com/" autocomplete="url" spellcheck="false">
+      </div>
+      <div class="grade">
+        <div class="campo">
+          <label for="ler-seletor">Seletor CSS <span class="opcional">opcional</span></label>
+          <input id="ler-seletor" type="text" placeholder="article h2" spellcheck="false">
+        </div>
+        <div class="campo">
+          <label for="ler-formato">Formato</label>
+          <select id="ler-formato">
+            <option value="markdown">Markdown</option>
+            <option value="text">Texto</option>
+            <option value="html">HTML</option>
+          </select>
+        </div>
+        <div class="campo">
+          <label for="ler-max">Máximo de caracteres</label>
+          <input id="ler-max" type="number" min="1" max="500000" step="1" value="20000">
+        </div>
+        <div class="campo">
+          <label for="ler-timeout">Timeout (s)</label>
+          <input id="ler-timeout" type="number" min="1" max="120" step="1" value="30">
+        </div>
+      </div>
+      <fieldset class="opcoes">
+        <legend>Navegador</legend>
+        <label class="check"><input id="ler-js" type="checkbox"> Renderizar JavaScript (Chromium)</label>
+        <label class="check"><input id="ler-shadow" type="checkbox" disabled> Incluir Shadow DOM aberto</label>
+      </fieldset>
+      <div class="acoes">
+        <button type="submit" id="ler-enviar" class="primario">Ler</button>
+        <span id="ler-estado" class="estado" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+
+    <div id="ler-resultado" class="cartao resultado" hidden>
+      <div id="ler-resumo" class="resumo"></div>
+      <div id="ler-erro" class="alerta erro" hidden></div>
+      <div id="ler-aviso" class="alerta" hidden></div>
+      <div class="barra-conteudo" id="ler-barra" hidden>
+        <span id="ler-tamanho"></span>
+        <button type="button" id="ler-copiar" class="secundario">Copiar</button>
+      </div>
+      <pre id="ler-conteudo" class="conteudo" tabindex="0" hidden></pre>
+    </div>
+  </section>
+
+  <section id="painel-politica" role="tabpanel" aria-labelledby="aba-politica" hidden>
+    <form id="form-politica" class="cartao" novalidate>
+      <p class="ajuda">Teste a configuração de um spider antes de rodar. A checagem é a mesma de quando a classe é
+        definida no seu código. Nada é buscado na rede.</p>
+      <div class="grade">
+        <div class="campo">
+          <label for="pol-delay">download_delay (s)</label>
+          <input id="pol-delay" type="number" step="0.1" value="1.0">
+          <span class="dica">mínimo 0,5 sem override</span>
+        </div>
+        <div class="campo">
+          <label for="pol-slots">concurrent_requests_per_domain</label>
+          <input id="pol-slots" type="number" step="1" value="1">
+          <span class="dica">de 1 a 4 sem override</span>
+        </div>
+        <div class="campo">
+          <label for="pol-estrategia">crawl_strategy</label>
+          <select id="pol-estrategia">
+            <option value="bfs">bfs: por nível</option>
+            <option value="dfs">dfs: fundo primeiro</option>
+            <option value="__outro">outro valor…</option>
+          </select>
+          <input id="pol-estrategia-outro" type="text" hidden aria-label="Outro valor de crawl_strategy" spellcheck="false">
+        </div>
+        <div class="campo">
+          <label for="pol-retry">max_retry_after (s)</label>
+          <input id="pol-retry" type="number" step="1" value="300">
+          <span class="dica">acima disso o domínio para</span>
+        </div>
+      </div>
+      <div class="campo largo">
+        <label for="pol-override">policy_override <span class="opcional">opcional</span></label>
+        <input id="pol-override" type="text" maxlength="500" placeholder="motivo, ex.: site de teste meu" spellcheck="false">
+        <span class="dica">libera o ritmo e vai para o log de auditoria; não libera robots.txt nem estratégia</span>
+      </div>
+      <fieldset class="opcoes">
+        <legend>robots.txt</legend>
+        <label class="check"><input id="pol-robots" type="checkbox" checked> robots_txt_obey</label>
+      </fieldset>
+      <div class="acoes">
+        <button type="submit" class="primario">Validar</button>
+        <button type="button" id="pol-padrao" class="secundario">Voltar ao padrão</button>
+        <span id="pol-estado" class="estado" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+
+    <div id="pol-resultado" class="cartao resultado" hidden>
+      <div id="pol-veredito"></div>
+      <div class="barra-conteudo" id="pol-barra" hidden>
+        <span>Código pronto para colar</span>
+        <button type="button" id="pol-copiar" class="secundario">Copiar</button>
+      </div>
+      <pre id="pol-codigo" class="conteudo" tabindex="0" hidden></pre>
+    </div>
+  </section>
+
+  <section id="painel-ambiente" role="tabpanel" aria-labelledby="aba-ambiente" hidden>
+    <div class="cartao">
+      <dl id="amb-lista" class="lista"></dl>
+      <p class="ajuda">Contato e <code>--allow-private</code> são definidos ao iniciar o painel, não por aqui:</p>
+      <pre class="conteudo comando">raspador ui --contact mailto:voce@exemplo.com</pre>
+    </div>
+  </section>
+</main>
+</body>
+</html>

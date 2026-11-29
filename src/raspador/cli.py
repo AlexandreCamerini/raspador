@@ -435,6 +435,41 @@ def mcp_cmd(contact: str | None, allow_private: bool, allow_write: bool) -> None
     build_server(contact=contact, allow_private=allow_private, allow_write=allow_write).run("stdio")
 
 
+@main.command(name="ui")
+@click.option("--port", default=0, type=click.IntRange(0, 65535), help="Porta local (padrão: uma livre).")
+@click.option("--contact", help="E-mail ou URL que vai no User-Agent de todas as requisições do painel.")
+@click.option("--allow-private", is_flag=True, help="Permite URLs em localhost e rede privada (recusadas por padrão).")
+@click.option("--no-browser", is_flag=True, help="Não abre o navegador; só mostra o endereço.")
+def ui_cmd(port: int, contact: str | None, allow_private: bool, no_browser: bool) -> None:
+    """Painel local no navegador para ler páginas e testar a configuração de um spider.
+
+    Escuta só em 127.0.0.1, com um token por execução no endereço. Ctrl-C encerra.
+    """
+    import webbrowser
+
+    from raspador import webui
+
+    logging.getLogger("scrapling").setLevel(logging.WARNING)
+    try:
+        srv = webui.make_server(port=port, contact=contact, allow_private=allow_private)
+    except OSError as e:
+        click.echo(f"não foi possível abrir a porta {port} em 127.0.0.1 ({e.strerror or e}).", err=True)
+        sys.exit(_ui.EXIT_NETWORK)
+    url = webui.open_url(srv.painel)
+    click.echo(f"Painel do raspador em {url}", err=True)
+    click.echo("O endereço inclui um token: não compartilhe. Ctrl-C encerra.", err=True)
+    if allow_private:
+        click.echo("Aviso: --allow-private ligado; o painel aceita URLs em localhost e rede privada.", err=True)
+    if not no_browser:
+        webbrowser.open(url)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        click.echo("\npainel encerrado.", err=True)
+    finally:
+        srv.server_close()
+
+
 @main.command()
 @click.option("--force", is_flag=True, help="Reinstala mesmo se já existir.")
 def install(force: bool) -> None:

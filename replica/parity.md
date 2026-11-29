@@ -74,6 +74,7 @@ com permissão. "Better than the original" não se aplica: `/replica-entrepreneu
 
 ## Yours, not in the original (not scored)
 - Log de auditoria JSONL de decisões de política (C6)
+- Painel local de configuração e testes (raspador ui)
 
 ## Diferenças de comportamento
 

@@ -353,3 +353,41 @@
   pausa) e um 503 com Retry-After no meio de um ramo DFS. O retry do upstream sai com `priority - 1`, ou seja,
   depois de toda a fila de prioridade 0, também no DFS; o teste trava essa sequência. Os testes de ordem passaram já no vermelho, porque
   caracterizam o upstream; os de política e do padrão falharam primeiro. Parity: 90.5 -> 91.1.
+
+## 2026-11-29: Painel local (`raspador ui`)
+
+- O que mudou: comando `raspador ui`, que serve uma página local com três abas (ler página, política do spider,
+  ambiente). Módulo `raspador.webui` e arquivos estáticos em `raspador/webui_static/`.
+- Só stdlib (`http.server.ThreadingHTTPServer`), sem FastAPI, Flask nem CDN: nenhuma dependência nova num pacote com
+  pins fechados, e a página não carrega nada de fora. O custo é um servidor simples, um request por thread e sem
+  streaming. Para um painel de teste de um usuário só, isso basta.
+- Um servidor local que busca URLs é alvo de SSRF a partir de qualquer aba aberta. Os portões ficam em
+  `Painel.handle`, uma função pura testada sem abrir porta. A ordem e a razão de cada um estão no SECURITY.md. O
+  token vai no fragmento da URL, que não chega ao servidor nem ao Referer, e a página o tira da barra de endereço.
+- `--allow-private` é flag de quem inicia o painel, como no MCP. A página não tem como ligá-la.
+- Só GET e só uma lista branca de campos: campo desconhecido (por exemplo `metodo`) dá HTTP 400, não é ignorado.
+- A aba de política monta uma subclasse real de `Spider` com `type()` e só os atributos da lista branca, para rodar
+  a mesma checagem do `__init_subclass__`. O código gerado usa `repr` nas strings: o valor do usuário não vira código.
+- O mapeamento de exceção para `{code, message, hint}` é uma terceira cópia, ao lado do `_guarded` do MCP e do
+  `_run_fetch` da CLI. Unificar as três fica como dívida: mexer nas mensagens do MCP e da CLI está fora deste lote.
+- Fora da v1: crawl com progresso, `pytest` pela página e escrita de arquivo de configuração. O painel testa
+  configuração; quem roda o spider é o código do usuário.
+- Testes: `tests/test_webui.py` com 85 casos (portões, guardas reaproveitadas, política, código gerado e um smoke
+  test com servidor real, que pula quando o sandbox não deixa abrir porta). Verificação manual no navegador:
+  leitura real do quotes.toscrape.com, recusa de 169.254.169.254 com `RSP-N002`, `RSP-P005` e `dfs` na aba de
+  política, largura de celular e console sem erro. O wheel inclui os três arquivos estáticos.
+- Revisão de segurança independente: nada com confiança >= 6 nos portões do painel. Ela achou, fora deles:
+  - um furo na política da biblioteca (confiança 8). `download_delay = NaN` passava em `delay < 0.5` sem
+    `policy_override`, e o sleep do upstream volta na hora com NaN: crawl sem intervalo e sem auditoria. Agora
+    `download_delay` precisa ser número finito e `concurrent_requests_per_domain` inteiro, mesmo com override
+    (`RSP-P005`). Override só de espaço ou que não é texto deixou de liberar o ritmo. O painel também recusa os
+    literais `NaN` e `Infinity` no JSON;
+  - o redirect não interceptado no navegador (confiança 7), que é anterior ao painel. Foi registrado no SECURITY e
+    fica para um lote próprio.
+- Ajustes da mesma revisão:
+  - JSON com aninhamento fundo ou inteiro gigante dá 400, em vez de derrubar a thread;
+  - um segundo pedido com JavaScript enquanto o navegador está ocupado responde na hora, em vez de esperar sem
+    prazo;
+  - o socket tem timeout de 30 s;
+  - HEAD passa pelos mesmos portões;
+  - há testes novos para a guarda rodar antes de abrir o navegador e para host que resolve para rede privada.

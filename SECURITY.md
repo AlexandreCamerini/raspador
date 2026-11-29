@@ -59,6 +59,18 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
   - Em redirects, vale o mesmo para qualquer uso.
 - **Navegador.** Service workers são bloqueados. Requisições internas da página, popups e WebSockets passam pela
   mesma guarda. Scripts injetados, flags extras do Chromium e User-Agent customizado são recusados.
+- **Painel local (`raspador ui`).**
+  - Escuta só em `127.0.0.1`.
+  - Cada request passa por portões, nesta ordem:
+    - `Host` igual ao do painel, contra DNS rebinding;
+    - `Origin` do próprio painel, quando presente;
+    - token aleatório por execução no header `X-Raspador-Token`, comparado em tempo constante e nunca em cookie;
+    - `Content-Type: application/json`, contra CSRF de formulário;
+    - corpo de até 64 KiB.
+  - Não envia header CORS. A CSP proíbe script inline e `eval`. O JS só usa `textContent`.
+  - A API reaproveita `check_url`, `check_public_url` (salvo `--allow-private`), robots.txt e o sanitizador do
+    MCP, e só faz GET.
+  - A checagem de política monta a classe só com uma lista branca de atributos, sem `eval`.
 - **Sem execução de código arbitrário** no raspador: não há `eval`, `exec`, `pickle` próprio nem `shell=True`. O
   único `subprocess` é o `raspador install`, com lista de argumentos.
 - **Diretórios e arquivos.** O `crawldir` novo nasce com permissão 0700 e tem lock exclusivo. Um `crawldir` de outro
@@ -80,6 +92,13 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
 
 ### Médios
 
+- **Redirect dentro do navegador não passa pela guarda.** Segundo a documentação do Playwright, o `page.route` só
+  vê a primeira URL quando a resposta é um redirect. Os saltos 3xx que o Chromium segue não passam pela guarda de
+  rede nem pelo robots.txt. Num redirect da navegação principal para um endereço interno, a URL final é recusada
+  depois, mas o GET já aconteceu (é cego). Num `fetch` feito pelo JavaScript da página, o redirect para a rede
+  interna também não é interceptado, e um serviço interno com CORS permissivo poderia ser lido pela página. Afeta o
+  navegador da biblioteca, o MCP e o painel com JavaScript ligado. Não foi reproduzido com Chromium real, e a
+  correção (abortar a página em `request.redirected_from` interno, ou um proxy de saída local) está pendente.
 - **DNS rebinding.** A guarda de rede interna consulta o DNS uma vez e o curl (ou o Chromium) consulta de novo ao
   conectar. Um domínio que muda de IP público para interno entre as duas consultas passa. Afeta principalmente o MCP,
   onde a URL pode ser sugerida por uma página. A correção exige fixar o IP resolvido ou um proxy de saída local.
@@ -121,6 +140,10 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
 - **Duas buscas em paralelo na mesma sessão de navegador** compartilham o host-alvo isento da checagem de DNS.
 - **robots.txt com 4xx** que não seja 401/403, inclusive 429, é tratado como ausente (tudo permitido), como no
   Scrapy.
+- **Token do painel no terminal e no histórico.** O `raspador ui` imprime o endereço com o token no terminal, e o
+  navegador guarda a URL de abertura no histórico até a página tirá-lo da barra. O token vale só enquanto o processo
+  roda; quem lê o terminal ou o histórico durante a execução usa o painel como você. Encerre com Ctrl-C ao terminar.
+- **Painel sem ritmo.** Cada clique em "Ler" é uma requisição, como na CLI; o intervalo mínimo só existe no Spider.
 - **`policy_override`** no Spider remove os limites de intervalo e concorrência, e só fica registrado se houver
   `audit_path` ou `crawldir`.
 
