@@ -9,6 +9,9 @@ adaptador renderiza JavaScript e devolve o mesmo `Response` do Scrapling, com:
 - Requisições para `localhost`, IP interno literal ou hostname que resolve para IP interno abortadas (a página não
   usa sua rede local); a URL final de um redirect passa pela mesma checagem.
 - `max_bytes` no HTML final.
+- Arquivo: corpo não-HTML (imagem, JSON, texto) volta cru, como no conversor do upstream; anexo que o Chromium
+  baixa (`Content-Disposition: attachment`, PDF) é lido do disco do download, depois da checagem da URL final e
+  do robots, e apagado em seguida. O tamanho declarado é conferido antes de esperar o corpo.
 
 `page_setup` e `page_action` recebem a página crua do Playwright: o modelo de ameaça é acidente, não sabotagem.
 """
@@ -23,12 +26,20 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
+from scrapling.engines.toolbelt.convertor import ResponseFactory
 from scrapling.engines.toolbelt.custom import Response
 
 from raspador import http as http_mod
 from raspador import robots
 from raspador.adaptive import storage_class
-from raspador.http import DEFAULT_MAX_BYTES, HttpSession, _is_internal, _literal_ip, check_size
+from raspador.http import (
+    DEFAULT_MAX_BYTES,
+    HttpSession,
+    ResponseTooLarge,
+    _is_internal,
+    _literal_ip,
+    check_size,
+)
 from raspador.policy import PolicyError, check_browser_kwargs, default_user_agent
 
 __all__ = ["AsyncBrowserSession", "BrowserSession", "BrowserUnavailable", "fetch"]
@@ -180,27 +191,80 @@ def route_decision(
 
 def build_response(
     url: str,
-    html: str,
+    content: str | bytes,
     status: int,
     reason: str,
     headers: dict[str, str],
     cookies: dict[str, str],
     selector_config: dict[str, Any] | None,
+    encoding: str = "utf-8",
 ) -> Response:
     config = {"storage": storage_class(), **(selector_config or {})}
     return Response(
         url,
-        html.encode("utf-8"),
+        content.encode("utf-8") if isinstance(content, str) else content,
         status,
         reason,
         cookies,
         headers,
         {},
-        encoding="utf-8",
+        encoding=encoding,
         method="GET",
         _log=False,
         **config,
     )
+
+
+def _header(headers: dict[str, str], name: str) -> str:
+    return next((v for k, v in headers.items() if k.lower() == name), "")
+
+
+def _is_html(headers: dict[str, str]) -> bool:
+    """Mesmo critério do upstream: sem `html` no Content-Type, o corpo volta cru. Sem Content-Type, fica o DOM."""
+    ctype = _header(headers, "content-type").lower()
+    return not ctype or "html" in ctype
+
+
+def _encoding(headers: dict[str, str]) -> str:
+    return ResponseFactory._extract_encoding(_header(headers, "content-type"))
+
+
+def _check_declared_size(url: str, headers: dict[str, str], limit: int | None) -> None:
+    """Content-Length acima do teto: recusa antes de ler ou esperar o corpo. Sem o header, vale a checagem final."""
+    declared = _header(headers, "content-length").strip()
+    if limit is not None and declared.isdigit() and int(declared) > limit:
+        raise ResponseTooLarge(url, int(declared), limit)
+
+
+def _download_bytes(path: str, url: str, limit: int | None) -> bytes:
+    """O arquivo já está no disco (o Chromium grava antes); o teto vale antes de trazê-lo para a memória."""
+    p = Path(path)
+    size = p.stat().st_size
+    if limit is not None and size > limit:
+        raise ResponseTooLarge(url, size, limit)
+    return p.read_bytes()
+
+
+def _is_download(error: Exception, downloads: list[Any]) -> bool:
+    return bool(downloads) or "Download is starting" in str(error)
+
+
+def _download_meta(nav: Any, dl: Any) -> tuple[Any, dict[str, str]]:
+    """Status e headers só da resposta que é o próprio download (mesma URL): outra navegação não empresta metadado
+    ao arquivo. Sem Content-Type, o arquivo é marcado como binário para nenhum consumidor tratá-lo como texto."""
+    if nav is not None and getattr(nav, "url", None) != dl.url:
+        nav = None
+    headers = dict(nav.headers) if nav else {}
+    if not _header(headers, "content-type"):
+        headers["content-type"] = "application/octet-stream"
+    return nav, headers
+
+
+def _main_navigation(page: Any, response: Any) -> bool:
+    try:
+        return response.frame == page.main_frame and response.request.is_navigation_request()
+    except Exception:
+        return False
 
 
 class _Options:
@@ -434,32 +498,81 @@ class BrowserSession:
             # registrada por último = avaliada primeiro: nenhuma rota do usuário passa por cima da guarda
             page.route("**/*", guard)
             page.route_web_socket("**/*", self._ws_guard)
-            nav = page.goto(url, wait_until=opts.wait_until, timeout=opts.timeout)
-            if opts.network_idle:
-                page.wait_for_load_state("networkidle", timeout=opts.timeout)
-            if opts.wait_selector:
-                page.wait_for_selector(opts.wait_selector, state=opts.wait_selector_state, timeout=opts.timeout)
-            if opts.page_action:
-                opts.page_action(page)
-            if opts.wait_ms:
-                page.wait_for_timeout(opts.wait_ms)
-            final_url = page.url
-            if final_url != url:
-                check_final_url(url, final_url, self._allow_private)
-                robots.shared_cache().check(final_url, self._robots_fetch)
-            response = build_response(
-                final_url,
-                page.content(),
-                nav.status if nav else 0,
-                nav.status_text if nav else "",
-                dict(nav.headers) if nav else {},
-                _cookies(self._context.cookies()),
-                opts.selector_config,
-            )
+            navs: list[Any] = []
+            downloads: list[Any] = []
+            page.on("response", lambda r: navs.append(r) if _main_navigation(page, r) else None)
+            page.on("download", downloads.append)
+            try:
+                nav = page.goto(url, wait_until=opts.wait_until, timeout=opts.timeout)
+            except Exception as e:
+                if not _is_download(e, downloads):
+                    raise
+                dl = downloads[0] if downloads else page.wait_for_event("download", timeout=opts.timeout)
+                response = self._from_download(dl, url, navs[-1] if navs else None, opts)
+            else:
+                response = self._from_page(page, nav, url, opts)
         finally:
             page.close()
         check_size(response, opts.max_bytes)
         return response
+
+    def _from_page(self, page: Any, nav: Any, url: str, opts: _Options) -> Response:
+        if opts.network_idle:
+            page.wait_for_load_state("networkidle", timeout=opts.timeout)
+        if opts.wait_selector:
+            page.wait_for_selector(opts.wait_selector, state=opts.wait_selector_state, timeout=opts.timeout)
+        if opts.page_action:
+            opts.page_action(page)
+        if opts.wait_ms:
+            page.wait_for_timeout(opts.wait_ms)
+        final_url = page.url
+        if final_url != url:
+            check_final_url(url, final_url, self._allow_private)
+            robots.shared_cache().check(final_url, self._robots_fetch)
+        headers = dict(nav.headers) if nav else {}
+        if nav is not None and not _is_html(headers):
+            _check_declared_size(final_url, headers, opts.max_bytes)
+            content: str | bytes = nav.body()
+            encoding = _encoding(headers)
+        else:
+            content, encoding = page.content(), "utf-8"
+        return build_response(
+            final_url,
+            content,
+            nav.status if nav else 0,
+            nav.status_text if nav else "",
+            headers,
+            _cookies(self._context.cookies()),
+            opts.selector_config,
+            encoding=encoding,
+        )
+
+    def _from_download(self, dl: Any, url: str, nav: Any, opts: _Options) -> Response:
+        """Anexo: a navegação virou download. A URL final passa pela guarda e pelo robots antes de o arquivo ser
+        lido; o arquivo é apagado em qualquer caso. Sem resposta da navegação, o status fica 0 (não inventado)."""
+        nav, headers = _download_meta(nav, dl)
+        try:
+            final_url = dl.url
+            if final_url != url:
+                check_final_url(url, final_url, self._allow_private)
+                robots.shared_cache().check(final_url, self._robots_fetch)
+            _check_declared_size(final_url, headers, opts.max_bytes)
+            content = _download_bytes(dl.path(), final_url, opts.max_bytes)
+        finally:
+            with contextlib.suppress(Exception):
+                dl.cancel()
+            with contextlib.suppress(Exception):
+                dl.delete()
+        return build_response(
+            final_url,
+            content,
+            nav.status if nav else 0,
+            nav.status_text if nav else "",
+            headers,
+            _cookies(self._context.cookies()),
+            opts.selector_config,
+            encoding=_encoding(headers),
+        )
 
 
 class AsyncBrowserSession(BrowserSession):
@@ -539,32 +652,84 @@ class AsyncBrowserSession(BrowserSession):
                 await _maybe_await(opts.page_setup(page))
             await page.route("**/*", guard)
             await page.route_web_socket("**/*", self._ws_guard_async)
-            nav = await page.goto(url, wait_until=opts.wait_until, timeout=opts.timeout)
-            if opts.network_idle:
-                await page.wait_for_load_state("networkidle", timeout=opts.timeout)
-            if opts.wait_selector:
-                await page.wait_for_selector(opts.wait_selector, state=opts.wait_selector_state, timeout=opts.timeout)
-            if opts.page_action:
-                await _maybe_await(opts.page_action(page))
-            if opts.wait_ms:
-                await page.wait_for_timeout(opts.wait_ms)
-            final_url = page.url
-            if final_url != url:
-                await check_final_url_async(url, final_url, self._allow_private)
-                await robots.shared_cache().check_async(final_url, self._robots_fetch)
-            response = build_response(
-                final_url,
-                await page.content(),
-                nav.status if nav else 0,
-                nav.status_text if nav else "",
-                dict(nav.headers) if nav else {},
-                _cookies(await self._context.cookies()),
-                opts.selector_config,
-            )
+            navs: list[Any] = []
+            downloads: list[Any] = []
+            page.on("response", lambda r: navs.append(r) if _main_navigation(page, r) else None)
+            page.on("download", downloads.append)
+            try:
+                nav = await page.goto(url, wait_until=opts.wait_until, timeout=opts.timeout)
+            except Exception as e:
+                if not _is_download(e, downloads):
+                    raise
+                dl = downloads[0] if downloads else await page.wait_for_event("download", timeout=opts.timeout)
+                response = await self._from_download_async(dl, url, navs[-1] if navs else None, opts)
+            else:
+                response = await self._from_page_async(page, nav, url, opts)
         finally:
             await page.close()
         check_size(response, opts.max_bytes)
         return response
+
+    async def _from_page_async(self, page: Any, nav: Any, url: str, opts: _Options) -> Response:
+        if opts.network_idle:
+            await page.wait_for_load_state("networkidle", timeout=opts.timeout)
+        if opts.wait_selector:
+            await page.wait_for_selector(opts.wait_selector, state=opts.wait_selector_state, timeout=opts.timeout)
+        if opts.page_action:
+            await _maybe_await(opts.page_action(page))
+        if opts.wait_ms:
+            await page.wait_for_timeout(opts.wait_ms)
+        final_url = page.url
+        if final_url != url:
+            await check_final_url_async(url, final_url, self._allow_private)
+            await robots.shared_cache().check_async(final_url, self._robots_fetch)
+        headers = dict(nav.headers) if nav else {}
+        if nav is not None and not _is_html(headers):
+            _check_declared_size(final_url, headers, opts.max_bytes)
+            content: str | bytes = await nav.body()
+            encoding = _encoding(headers)
+        else:
+            content, encoding = await page.content(), "utf-8"
+        return build_response(
+            final_url,
+            content,
+            nav.status if nav else 0,
+            nav.status_text if nav else "",
+            headers,
+            _cookies(await self._context.cookies()),
+            opts.selector_config,
+            encoding=encoding,
+        )
+
+    async def _from_download_async(self, dl: Any, url: str, nav: Any, opts: _Options) -> Response:
+        """Como `_from_download`; aqui a espera pelo fim do download tem o mesmo teto de `timeout`."""
+        nav, headers = _download_meta(nav, dl)
+        try:
+            final_url = dl.url
+            if final_url != url:
+                await check_final_url_async(url, final_url, self._allow_private)
+                await robots.shared_cache().check_async(final_url, self._robots_fetch)
+            _check_declared_size(final_url, headers, opts.max_bytes)
+            try:
+                path = await asyncio.wait_for(dl.path(), timeout=opts.timeout / 1000)
+            except TimeoutError as e:
+                raise TimeoutError(f"o download de {final_url} não terminou em {opts.timeout} ms") from e
+            content = _download_bytes(path, final_url, opts.max_bytes)
+        finally:
+            with contextlib.suppress(Exception):
+                await dl.cancel()
+            with contextlib.suppress(Exception):
+                await dl.delete()
+        return build_response(
+            final_url,
+            content,
+            nav.status if nav else 0,
+            nav.status_text if nav else "",
+            headers,
+            _cookies(await self._context.cookies()),
+            opts.selector_config,
+            encoding=_encoding(headers),
+        )
 
 
 async def _maybe_await(value: Any) -> Any:

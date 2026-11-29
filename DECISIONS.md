@@ -286,3 +286,32 @@
 - Local: o teste de stdio (`test_stdio_de_verdade_lista_as_ferramentas`) sobe o executável do venv principal, que
   importa o checkout da `main`. Neste worktree ele falha até o merge. O CI usa o pacote do branch. O teste real
   com Chromium também só roda no CI.
+
+## 2026-11-28: download de arquivos pelo navegador
+
+- O upstream (conversor do Playwright) devolve cru o corpo que não é HTML. O raspador sempre devolvia
+  `page.content()`: imagem e JSON viravam o HTML do visualizador do Chromium, e um anexo ou PDF quebrava o `goto`
+  ("Download is starting").
+- Agora, nos dois `fetch` (síncrono e assíncrono):
+  - sem `html` no Content-Type, o corpo vem de `nav.body()`, com status, headers e encoding reais. Sem
+    Content-Type, segue o DOM;
+  - quando a navegação vira download, o arquivo vem do evento `download` do próprio Chromium. A requisição passou
+    pelo `page.route` da guarda. `context.request`, `page.request` e `route.fetch()` não foram usados porque
+    pulariam a guarda.
+- Guardas do anexo, nesta ordem:
+  - URL final do download pela guarda de rede interna e pelo robots;
+  - `Content-Length` acima de `max_bytes` recusado sem esperar o arquivo;
+  - tamanho no disco conferido antes da leitura para a memória;
+  - `cancel()` e `delete()` em qualquer saída.
+- Na sessão assíncrona, a espera pelo download tem o teto de `timeout`. Na síncrona, não tem, porque o Playwright
+  não oferece. Fica registrado no SECURITY.
+- Status: vem da última resposta de navegação do frame principal. Sem ela, fica 0, sem 200 inventado.
+- MCP: nenhuma ferramenta nova e nenhum caminho de arquivo vindo do modelo. `make_request`,
+  `session_make_request` e `browser_fetch` recusam corpo binário com `RSP-M009` em vez de devolver lixo.
+- Fora do escopo: download disparado por clique dentro de `page_action`, e limite de disco durante o download (o
+  Chromium grava antes de qualquer checagem).
+- Testes com página falsa cobrem os dois caminhos, e o teste real com Chromium (imagem inline e PDF como anexo,
+  síncrono e assíncrono) roda só no CI. O lote só fecha com esse job verde. Parity: 89.1 -> 89.8.
+- Revisão de segurança independente: nenhum achado com confiança >= 7. Dois ajustes de confiança baixa foram
+  incorporados: o anexo só usa status e headers da resposta com a mesma URL do download, e um download sem
+  Content-Type sai como `application/octet-stream`, para o MCP nunca convertê-lo em texto.

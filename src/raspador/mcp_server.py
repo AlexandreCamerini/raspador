@@ -111,8 +111,25 @@ class _NoElement(Exception):
     pass
 
 
+_TEXT_TYPES = ("html", "xml", "json", "javascript")
+
+
+def _check_text(page: Any) -> None:
+    """Corpo binário (PDF, imagem, zip) não vira texto: o render devolveria lixo ou nada, e o modelo concluiria
+    que a página está vazia. Sem Content-Type, segue como texto."""
+    headers = getattr(page, "headers", None) or {}
+    ctype = next((str(v) for k, v in headers.items() if k.lower() == "content-type"), "").lower()
+    if ctype and not ctype.startswith("text/") and not any(t in ctype for t in _TEXT_TYPES):
+        tipo = ctype.split(";")[0].strip()
+        raise ToolError(
+            f"RSP-M009: {page.url} devolveu {tipo}, que não é texto; o raspador não converte arquivo binário "
+            "para o modelo. Para baixá-lo, use a biblioteca (`BrowserSession.fetch` ou `raspador.get`) e leia `.body`."
+        )
+
+
 def _page_result(page: Any, fmt: Format, css_selector: str | None, max_chars: int) -> str:
     _check_status(page)
+    _check_text(page)
     body = render(page, fmt, css_selector, sanitize=True)
     if css_selector and not body.strip():
         return f"(vazio: o seletor '{css_selector}' não encontrou nada em {page.url})"
