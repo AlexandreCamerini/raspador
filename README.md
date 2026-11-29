@@ -305,6 +305,7 @@ rede privada, a menos que seja iniciado com `--allow-private`. Opções: `--port
 | RSP-U001 / U002 / U003 | URL, seletor CSS ou proxy inválido |
 | RSP-N001 / N002 / N003 | falha de rede, redirect para endereço interno, resposta maior que o limite (20 MiB) |
 | RSP-B001 / B002 | o Chromium não abriu, ou a página não carregou |
+| RSP-B003 | navegador numa configuração em que a guarda de rede não vale: `cdp_url` fora do loopback, ou proxy `socks4`/`socks4a` |
 | RSP-F001 … F004 | crawldir inseguro ou em uso, falha ao gravar, arquivo de estado do navegador ausente |
 | RSP-M001 … M009 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot sem elemento, screenshot acima de 2 MB, corpo binário (PDF, imagem) pedido como texto |
 | RSP-H\<status\> | o servidor respondeu HTTP 4xx/5xx |
@@ -316,15 +317,15 @@ rede privada, a menos que seja iniciado com `--allow-private`. Opções: `--port
 - HTML aninhado em mais de ~2.046 níveis é truncado pelo libxml2 (o parser do lxml, usado pelo Scrapling), mesmo
   com `huge_tree`: o que passa desse ponto some do documento, sem erro. Vale também para o Scrapling original.
 - O ProxyPool v1 é só HTTP: não funciona com sessão de navegador no mesmo spider e não tem failover.
-- No navegador, a guarda contra rede interna resolve o DNS uma vez e o Chromium resolve de novo ao conectar:
-  DNS rebinding entre as duas consultas não é coberto. O Playwright só entrega à guarda a primeira URL de um
-  redirect, então um subrecurso (`<img src>` que responde 302 para 169.254.169.254) chega ao destino interno; na
-  navegação principal, a URL final é recusada (`RSP-N002`), mas a requisição já saiu. Fechar isso exige um proxy
-  de egress local que resolva e fixe o IP, o que ainda não existe.
-- No HTTP e no MCP vale o mesmo para DNS rebinding: o endereço é checado numa consulta de DNS e o curl resolve de
-  novo ao conectar. IPs literais, `localhost` e metadados de nuvem são sempre barrados; um domínio que troca de IP
-  entre as duas consultas não é. A CLI e a biblioteca não checam endereço interno na primeira URL (só nos redirects),
-  porque quem escolhe a URL é você.
+- No navegador, todo o tráfego sai por um proxy de saída local, que checa cada conexão (inclusive os saltos de
+  redirect, que o `page.route` do Playwright não vê), resolve o DNS uma vez e conecta ao IP checado. Com um
+  `proxy=` http(s) ou socks5h, quem resolve é o seu proxy: aí DNS rebinding entre a checagem e a conexão não é
+  coberto. Em HTTPS o proxy só vê `host:porta`, então o robots.txt não é checado nos saltos intermediários de um
+  redirect, só na URL final. O tráfego da página passa por Python, o que custa vazão em páginas pesadas.
+- No HTTP (biblioteca, CLI e requisições HTTP do MCP), DNS rebinding não é coberto: o endereço é checado numa
+  consulta de DNS e o curl resolve de novo ao conectar. IPs literais, `localhost` e metadados de nuvem são sempre
+  barrados; um domínio que troca de IP entre as duas consultas não é. A CLI e a biblioteca não checam endereço
+  interno na primeira URL (só nos redirects), porque quem escolhe a URL é você.
 - O limite de 20 MiB é conferido depois do download, e o robots.txt não tem limite próprio: um servidor hostil
   pode fazer o processo usar muita memória antes da recusa.
   No anexo do navegador, a memória fica protegida (o tamanho é conferido no arquivo antes da leitura), mas o

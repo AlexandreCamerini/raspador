@@ -57,8 +57,9 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
   - No MCP e no navegador, `localhost`, rede privada e metadados de nuvem (169.254.169.254) são recusados.
   - Formas disfarçadas de IP (decimal, hexadecimal, IPv4 mapeado em IPv6, NAT64, CGNAT) também são recusadas.
   - Em redirects, vale o mesmo para qualquer uso.
-- **Navegador.** Service workers são bloqueados. Requisições internas da página, popups e WebSockets passam pela
-  mesma guarda. Scripts injetados, flags extras do Chromium e User-Agent customizado são recusados.
+- **Navegador.** Service workers são bloqueados. Requisições internas da página, popups, WebSockets e cada salto
+  de redirect passam pela mesma guarda, aplicada no proxy de saída local antes de a conexão abrir. Scripts
+  injetados, flags extras do Chromium e User-Agent customizado são recusados.
 - **Painel local (`raspador ui`).**
   - Escuta só em `127.0.0.1`.
   - Cada request passa por portões, nesta ordem:
@@ -88,20 +89,24 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
 | `--report json` | A URL saía com usuário e senha, se houvesse | Mascarada |
 | Cadeia de publicação | Actions por tag mutável, `twine` e `hatchling` sem versão exata | Fixados por SHA e por versão |
 
+## Corrigido depois da 0.1.2
+
+| Item | Antes | Agora |
+|---|---|---|
+| Redirect dentro do navegador não passava pela guarda | O `page.route` do Playwright só vê a primeira URL de um redirect: o driver continua os saltos 3xx sozinho. Uma navegação para `https://atacante/` com 302 para `http://169.254.169.254/` fazia o GET interno antes da recusa da URL final (`RSP-N002` cego), e um `fetch` da página com redirect para `http://10.0.0.5/` não tinha checagem nenhuma | O contexto do navegador sai por um proxy de saída local (`raspador.egress`), com credencial aleatória por sessão, que aplica a guarda a cada conexão antes de abri-la, inclusive aos saltos de redirect, popups e WebSockets. Testes com Chromium real (síncrono e assíncrono) travam que o destino interno não recebe nenhuma requisição |
+| DNS rebinding no navegador | A guarda resolvia o nome e o Chromium resolvia de novo ao conectar | O proxy resolve uma vez, checa e conecta a esse IP. O host alvo é resolvido uma vez por fetch, e no MCP ele precisa ser público nesse mesmo resultado. Não vale com `proxy=` http(s) ou socks5h do usuário, que resolve do lado dele |
+| WebRTC | STUN e ICE por UDP saíam direto, fora de qualquer guarda | O Chromium só usa WebRTC via proxy (`disable_non_proxied_udp`) |
+| Popups depois do fetch | Um popup aberto pela página continuava vivo e herdava a isenção de rede do alvo seguinte | Fecha junto com a página do fetch |
+| Chromium em outra máquina (`cdp_url`) | Aceito em rede privada | Só no loopback (`RSP-B003`): o proxy de saída em 127.0.0.1 não seria alcançável de lá |
+
 ## Riscos que continuam (na 0.1.2)
 
 ### Médios
 
-- **Redirect dentro do navegador não passa pela guarda.** Segundo a documentação do Playwright, o `page.route` só
-  vê a primeira URL quando a resposta é um redirect. Os saltos 3xx que o Chromium segue não passam pela guarda de
-  rede nem pelo robots.txt. Num redirect da navegação principal para um endereço interno, a URL final é recusada
-  depois, mas o GET já aconteceu (é cego). Num `fetch` feito pelo JavaScript da página, o redirect para a rede
-  interna também não é interceptado, e um serviço interno com CORS permissivo poderia ser lido pela página. Afeta o
-  navegador da biblioteca, o MCP e o painel com JavaScript ligado. Não foi reproduzido com Chromium real, e a
-  correção (abortar a página em `request.redirected_from` interno, ou um proxy de saída local) está pendente.
-- **DNS rebinding.** A guarda de rede interna consulta o DNS uma vez e o curl (ou o Chromium) consulta de novo ao
-  conectar. Um domínio que muda de IP público para interno entre as duas consultas passa. Afeta principalmente o MCP,
-  onde a URL pode ser sugerida por uma página. A correção exige fixar o IP resolvido ou um proxy de saída local.
+- **DNS rebinding no HTTP.** A guarda de rede interna consulta o DNS uma vez e o curl consulta de novo ao conectar.
+  Um domínio que muda de IP público para interno entre as duas consultas passa. Afeta principalmente o
+  `make_request` do MCP, onde a URL pode ser sugerida por uma página. No navegador isso foi fechado (veja abaixo),
+  salvo com `proxy=` http(s) ou socks5h, em que quem resolve o destino é o proxy do usuário.
 - **Prompt injection não é eliminada.** A limpeza remove o conteúdo oculto conhecido, mas texto escondido por CSS
   externo, fora da tela ou na cor do fundo passa, e instrução em texto visível também. A ferramenta
   `browser_network_request` devolve conteúdo cru de propósito. Revise o que o Claude propõe depois de ler um site
@@ -137,7 +142,22 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
   `?access_token=` não é.
 - **Download do Chromium** (`raspador install`) vem dos servidores do Playwright e o host pode ser trocado por
   variável de ambiente (`PLAYWRIGHT_DOWNLOAD_HOST`). Não confirmamos se o Playwright verifica hash do download.
-- **Duas buscas em paralelo na mesma sessão de navegador** compartilham o host-alvo isento da checagem de DNS.
+- **Duas buscas em paralelo na mesma sessão de navegador** (Spider async): enquanto as duas estão em curso, a página
+  de uma pode abrir conexão com o host-alvo da outra, que está isento da checagem de rede interna, nos IPs fixados
+  dele. A leitura é cega se o outro host não liberar CORS. Os IPs fixados de um alvo nunca vão para outro host.
+- **Spider com navegador segue link para nome interno.** Fora do MCP e do painel, o host-alvo é escolha de quem
+  chama e fica isento. Num Spider, porém, o alvo pode vir de um link de terceiro que resolve para a rede interna. É
+  o mesmo comportamento do Spider HTTP.
+- **DNS que não responde** prende uma thread do proxy de saída. A conexão é recusada em 30 s (falha fechada), mas
+  muitas consultas penduradas esgotam o executor e travam a navegação da sessão.
+- **Tráfego do Chromium fora da página** (busca de AIA/OCSP do verificador de certificado, atualizações) pode não
+  passar pelo proxy por contexto. Não confirmado; o destino nesse caso vem do certificado do site, não do
+  JavaScript.
+- **Navegador via `cdp_url` local** só tem a restrição de WebRTC se o Chromium tiver sido aberto com
+  `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.
+- **robots.txt nos saltos de redirect do navegador.** Em HTTPS, o proxy de saída só vê `host:porta`, então o
+  robots.txt de um salto intermediário não é consultado; a rede interna é barrada em todo salto, e a URL final
+  passa pelo robots.
 - **robots.txt com 4xx** que não seja 401/403, inclusive 429, é tratado como ausente (tudo permitido), como no
   Scrapy.
 - **Token do painel no terminal e no histórico.** O `raspador ui` imprime o endereço com o token no terminal, e o

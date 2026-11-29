@@ -8,6 +8,8 @@ adaptador renderiza JavaScript e devolve o mesmo `Response` do Scrapling, com:
 - robots.txt antes de navegar e de novo na URL final, se o navegador foi redirecionado.
 - Requisições para `localhost`, IP interno literal ou hostname que resolve para IP interno abortadas (a página não
   usa sua rede local); a URL final de um redirect passa pela mesma checagem.
+- Todo o tráfego do contexto sai pelo proxy de saída local (`raspador.egress`), que aplica a mesma guarda a cada
+  conexão, inclusive aos saltos de redirect que o `page.route` não vê, e conecta só ao IP que checou.
 - `max_bytes` no HTML final.
 - Arquivo: corpo não-HTML (imagem, JSON, texto) volta cru, como no conversor do upstream; anexo que o Chromium
   baixa (`Content-Disposition: attachment`, PDF) é lido do disco do download, depois da checagem da URL final e
@@ -22,12 +24,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
 import os
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from scrapling.engines.toolbelt.convertor import SHADOW_SNAPSHOT_JS, ResponseFactory
 from scrapling.engines.toolbelt.custom import Response
@@ -35,9 +39,11 @@ from scrapling.engines.toolbelt.custom import Response
 from raspador import http as http_mod
 from raspador import robots
 from raspador.adaptive import storage_class
+from raspador.egress import UPSTREAM_SCHEMES, EgressProxy
 from raspador.http import (
     DEFAULT_MAX_BYTES,
     HttpSession,
+    RedirectBlocked,
     ResponseTooLarge,
     _is_internal,
     _literal_ip,
@@ -50,6 +56,8 @@ __all__ = ["AsyncBrowserSession", "BrowserSession", "BrowserUnavailable", "fetch
 log = logging.getLogger("raspador")
 
 DEFAULT_TIMEOUT_MS = 30_000
+# Guarda de rede, não disfarce: o UDP do WebRTC não passa por proxy, então só o caminho via proxy fica.
+WEBRTC_FLAG = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 # Mesmo conjunto que o upstream descarta com disable_resources.
 _HEAVY_RESOURCES = frozenset(
     {"font", "image", "media", "beacon", "object", "imageset", "texttrack", "websocket", "csp_report", "stylesheet"}
@@ -102,8 +110,9 @@ def blocked_domains_for(block_ads: bool, blocked_domains: Any) -> frozenset[str]
 
 
 def check_cdp_url(cdp_url: str) -> None:
-    """Navegador remoto só na sua máquina ou rede privada. Provedor público de "scraping browser" costuma
-    resolver CAPTCHA e disfarçar fingerprint: é evasão terceirizada."""
+    """Navegador remoto em endereço público é recusado (`RSP-P009`): provedor de "scraping browser" costuma
+    resolver CAPTCHA e disfarçar fingerprint, o que é evasão terceirizada. Na sessão, a rede privada também é
+    recusada, por outro motivo (`check_egress_compatible`, `RSP-B003`): só o loopback alcança o proxy de saída."""
     host = (urlsplit(cdp_url).hostname or "").lower()
     if host == "localhost" or host.endswith(".localhost"):
         return
@@ -117,8 +126,91 @@ def check_cdp_url(cdp_url: str) -> None:
         f"{urlsplit(cdp_url).scheme}://{host}",
         "navegador remoto em endereço público costuma ser um serviço que resolve CAPTCHA e disfarça o "
         "navegador, o que é evasão terceirizada.",
-        "use um Chromium seu, na sua máquina ou rede privada (ws://127.0.0.1:9222/...).",
+        "use um Chromium seu, na sua máquina (ws://127.0.0.1:9222/...).",
     )
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    literal = _literal_ip(host)
+    return bool(literal) and ipaddress.ip_address(literal).is_loopback
+
+
+def check_egress_compatible(cdp_url: str | None, proxy: str | None) -> None:
+    """A guarda dos saltos de redirect é o proxy de saída em 127.0.0.1 (`RSP-B003` quando ele não pode valer).
+
+    - `cdp_url` fora do loopback: o 127.0.0.1 do proxy seria o da outra máquina, e a guarda não valeria lá.
+    - `proxy=` com esquema que o proxy de saída não encadeia (socks4, socks4a)."""
+    if cdp_url and not _is_loopback_host((urlsplit(cdp_url).hostname or "").lower()):
+        raise PolicyError(
+            "RSP-B003",
+            "cdp_url",
+            f"{urlsplit(cdp_url).scheme}://{urlsplit(cdp_url).hostname}",
+            "a guarda de rede do navegador passa por um proxy local em 127.0.0.1; num Chromium em outra máquina ele "
+            "não seria alcançável, e redirects para a rede interna dela passariam sem checagem.",
+            "rode o Chromium na sua máquina (ws://127.0.0.1:9222/...) ou sem cdp_url.",
+        )
+    if proxy and urlsplit(proxy).scheme.lower() not in UPSTREAM_SCHEMES:
+        raise PolicyError(
+            "RSP-B003",
+            "proxy",
+            proxy,
+            "o navegador sai pelo proxy de saída do raspador, que encadeia http, https, socks5 e socks5h; socks4 e "
+            "socks4a não são suportados no navegador.",
+            "use um proxy http://, https:// ou socks5h:// no navegador.",
+        )
+
+
+def egress_verdict(
+    host: str,
+    target_host: str,
+    blocked: frozenset[str] = frozenset(),
+    allow_private: bool = False,
+    target_ips: list[str] | None = None,
+) -> tuple[str, list[str]]:
+    """Decisão do proxy de saída para uma conexão a `host`: ("ok", IPs para conectar) ou (motivo, []).
+
+    Mesma regra da guarda do `page.route` (domínio bloqueado, `localhost`, IP interno, hostname que resolve para
+    interno; o host alvo e `allow_private` liberam a rede interna). Resolve uma vez; o proxy conecta só a esses IPs.
+    O host alvo nunca é resolvido de novo: vale `target_ips`, fixado no início do fetch (`pin_target`). Sem isso, um
+    alvo com TTL 0 que passa a apontar para 127.0.0.1 levaria a página à rede interna pela isenção do alvo.
+    Motivos: "interno" (vira `RSP-N002`), "bloqueado" (`blocked_domains`/`block_ads`), "dns" (sem endereço). Erro
+    inesperado propaga e o proxy recusa (falha fechada)."""
+    host, target_host = host.lower().rstrip("."), target_host.lower().rstrip(".")
+    url_host = f"[{host}]" if ":" in host else host
+    if route_decision(f"http://{url_host}/", "other", target_host, False, blocked, allow_private) == "abort":
+        return ("bloqueado" if host != target_host and _matches(host, blocked) else "interno"), []
+    if host == target_host and target_ips is not None:
+        return ("ok", list(target_ips)) if target_ips else ("dns", [])
+    literal = _literal_ip(host)
+    try:
+        addrs = [literal] if literal else http_mod.resolve(host)
+    except OSError:
+        return "dns", []
+    if not addrs:
+        return "dns", []
+    if not (allow_private or host == target_host) and any(_is_internal(a) for a in addrs):
+        return "interno", []
+    return "ok", addrs
+
+
+def pin_target(url: str, require_public: bool = False) -> list[str]:
+    """IPs do host alvo, resolvidos uma vez por fetch; o proxy de saída conecta só a eles. Sem DNS: lista vazia (o
+    navegador falha). `require_public` (MCP sem `allow_private`): alvo que resolve para interno é recusado aqui,
+    no mesmo resultado de DNS que será usado para conectar (`RSP-N002`)."""
+    host = _host(url).rstrip(".")
+    literal = _literal_ip(host)
+    if literal:
+        addrs = [literal]
+    else:
+        try:
+            addrs = http_mod.resolve(host)
+        except OSError:
+            addrs = []
+    if require_public and (host == "localhost" or host.endswith(".localhost") or any(_is_internal(a) for a in addrs)):
+        raise http_mod.InternalAddressBlocked(url)
+    return addrs
 
 
 def needs_dns(host: str, target_host: str, cache: dict[str, bool], allow_private: bool = False) -> bool:
@@ -140,7 +232,9 @@ def internal_by_dns(host: str, target_host: str, cache: dict[str, bool], allow_p
     `route_decision` já cobre `localhost` e IP literal sem DNS. Falha de rede no DNS (NXDOMAIN, sem conexão) não
     aborta: o próprio Chromium falha. Qualquer outro erro aborta (falha fechada): uma exceção aqui deixaria a rota
     pendente e a página esperando até o timeout.
-    Limite: o Chromium resolve de novo ao conectar, então DNS rebinding entre as duas consultas não é coberto.
+    Esta checagem é a do `page.route`; quem conecta é o proxy de saída, que resolve, checa e conecta ao mesmo IP
+    (o DNS rebinding entre checar e conectar fica coberto lá, salvo com `proxy=` http(s)/socks5h do usuário, que
+    resolve do lado dele).
     """
     if allow_private or host in cache:
         return False if allow_private else cache[host]
@@ -316,22 +410,6 @@ def _private_file(path: str | Path) -> Path:
     return p
 
 
-def _playwright_proxy(url: str) -> dict[str, str]:
-    """O Chromium ignora `usuario:senha@` em `--proxy-server`, e o Playwright põe esse valor no argv (visível no
-    `ps`) e no call log de erro de launch. A credencial vai separada."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    server = f"{parts.scheme}://{host}" + (f":{parts.port}" if parts.port else "")
-    out = {"server": server}
-    if parts.username:
-        out["username"] = unquote(parts.username)
-    if parts.password:
-        out["password"] = unquote(parts.password)
-    return out
-
-
 class BrowserSession:
     """Navegador vivo entre fetches. `with BrowserSession() as b: b.fetch(url)`."""
 
@@ -350,11 +428,13 @@ class BrowserSession:
         blocked_domains: Any = None,
         block_ads: bool = False,
         cdp_url: str | None = None,
+        public_target: bool = False,
         **defaults: Any,
     ) -> None:
         check_browser_kwargs(defaults)
         if cdp_url:
             check_cdp_url(cdp_url)
+        check_egress_compatible(cdp_url, proxy)
         self._cdp_url = cdp_url
         self._record_requests = record_requests
         self._max_recorded = max_recorded_requests
@@ -372,7 +452,72 @@ class BrowserSession:
         self._dns_internal: dict[str, bool] = {}  # host -> resolve para IP interno
         # True: a página pode usar a rede local (intranet). Padrão False; o MCP repassa o --allow-private
         self._allow_private = allow_private
-        self._target = ""  # host alvo do fetch em curso, para a guarda do contexto (popups)
+        self._target = ""  # host alvo do fetch em curso, para a guarda do contexto (popups) e o proxy de saída
+        self._egress: EgressProxy | None = None
+        self._egress_conf: dict[str, str] | None = None
+        # host alvo -> (IPs fixados, fetches em curso): por host, não global, para fetches simultâneos (Spider
+        # async) não trocarem os IPs um do outro. Lido pela thread do proxy de saída.
+        self._pins: dict[str, tuple[list[str], int]] = {}
+        self._pins_lock = threading.Lock()
+        # True (MCP sem allow_private): o próprio alvo precisa ser público, conferido no IP que será usado
+        self._public_target = public_target and not allow_private
+
+    def _start_egress(self) -> None:
+        """Proxy de saída antes do contexto: sem ele, o contexto nem é criado (falha fechada)."""
+        self._egress = EgressProxy(self._verdict, self._proxy)
+        # `<-loopback>` explícito: localhost e 127.0.0.1 também passam pelo proxy, mesmo com a variável de ambiente
+        # do Playwright que desliga isso
+        self._egress_conf = {**self._egress.start(), "bypass": "<-loopback>"}
+
+    def _stop_egress(self) -> None:
+        if self._egress is not None:
+            self._egress.stop()
+            self._egress = None
+
+    def _refused_error(self, error: Exception) -> None:
+        """Navegação que falhou porque o proxy recusou um salto para a rede interna vira `RSP-N002`."""
+        if self._egress is None:
+            return
+        internal = [t for t, reason in self._egress.take_refusals() if reason == "interno"]
+        if internal and any(m in str(error) for m in ("ERR_TUNNEL_CONNECTION_FAILED", "ERR_EMPTY_RESPONSE")):
+            raise RedirectBlocked(internal[0]) from error
+
+    def _clear_refusals(self) -> None:
+        if self._egress is not None:
+            self._egress.take_refusals()
+
+    def _verdict(self, host: str) -> tuple[str, list[str]]:
+        """Veredito do proxy: host que é alvo de um fetch em curso usa os IPs fixados dele (isento da rede interna
+        por ser escolha de quem chamou); qualquer outro passa pela checagem completa."""
+        host = host.lower().rstrip(".")
+        with self._pins_lock:
+            pin = self._pins.get(host)
+        if pin is not None:
+            return egress_verdict(host, host, self._blocked, self._allow_private, pin[0])
+        return egress_verdict(host, "", self._blocked, self._allow_private)
+
+    def _pin(self, url: str) -> str | None:
+        """Fixa os IPs do alvo antes de abrir a página; devolve a chave para `_unpin`. Sem proxy de saída (testes
+        com navegador falso), nada a fixar."""
+        self._target = _host(url)
+        if self._egress is None:
+            return None
+        ips = pin_target(url, self._public_target)
+        key = _host(url).rstrip(".")
+        with self._pins_lock:
+            _, count = self._pins.get(key, ([], 0))
+            self._pins[key] = (ips, count + 1)  # o pin mais recente vale para o host
+        return key
+
+    def _unpin(self, key: str | None) -> None:
+        if key is None:
+            return
+        with self._pins_lock:
+            ips, count = self._pins.get(key, ([], 1))
+            if count <= 1:
+                self._pins.pop(key, None)
+            else:
+                self._pins[key] = (ips, count - 1)
 
     def _decide(self, url: str, resource_type: str, target: str, disable_resources: bool) -> str:
         decision = route_decision(url, resource_type, target, disable_resources, self._blocked, self._allow_private)
@@ -423,18 +568,20 @@ class BrowserSession:
             kw["locale"] = self._locale
         if self._storage_state:
             kw["storage_state"] = self._storage_state
+        if self._egress_conf:
+            kw["proxy"] = self._egress_conf
         return kw
 
     def _launch_kwargs(self) -> dict[str, Any]:
-        kw: dict[str, Any] = {"headless": self._headless}
-        if self._proxy:
-            kw["proxy"] = _playwright_proxy(self._proxy)
-        return kw
+        # o proxy do usuário não vai para o Chromium: o proxy de saída encadeia (e guarda a credencial).
+        # WebRTC: UDP fora de proxy (STUN/ICE para 10.0.0.5) passaria por fora do proxy de saída; só via proxy.
+        return {"headless": self._headless, "args": [WEBRTC_FLAG]}
 
     def __enter__(self) -> BrowserSession:
         from playwright.sync_api import sync_playwright
 
         try:
+            self._start_egress()
             self._pw = sync_playwright().start()
             if self._cdp_url:
                 self._browser = self._pw.chromium.connect_over_cdp(self._cdp_url)
@@ -466,6 +613,7 @@ class BrowserSession:
         if pw is not None:
             with contextlib.suppress(Exception):
                 pw.stop()
+        self._stop_egress()
 
     # -- estado -------------------------------------------------------------------------------------
     def save_state(self, path: str | Path) -> Path:
@@ -492,10 +640,14 @@ class BrowserSession:
         opts = _Options(url, kwargs, self._defaults)
         if self._check_robots:
             robots.shared_cache().check(url, self._robots_fetch)
-        page = self._context.new_page()
+        key = self._pin(url)
+        popups: list[Any] = []
+        page: Any = None
         try:
+            page = self._context.new_page()
+            _track_popups(page, popups)
             target = _host(url)
-            self._target = target
+            self._clear_refusals()
 
             def guard(route: Any) -> None:
                 decision = self._decide(route.request.url, route.request.resource_type, target, opts.disable_resources)
@@ -517,13 +669,24 @@ class BrowserSession:
                 nav = page.goto(url, wait_until=opts.wait_until, timeout=opts.timeout)
             except Exception as e:
                 if not _is_download(e, downloads):
+                    self._refused_error(e)
                     raise
                 dl = downloads[0] if downloads else page.wait_for_event("download", timeout=opts.timeout)
                 response = self._from_download(dl, url, navs[-1] if navs else None, opts)
             else:
                 response = self._from_page(page, nav, url, opts)
         finally:
-            page.close()
+            # popups abertos pelo fetch (e os abertos por eles) fecham junto: vivos, ficariam sem o alvo fixado.
+            # A página primeiro; a lista pode crescer enquanto fecha, e o laço pega os novos.
+            if page is not None:
+                with contextlib.suppress(Exception):
+                    page.close()
+            i = 0
+            while i < len(popups):
+                with contextlib.suppress(Exception):
+                    popups[i].close()
+                i += 1
+            self._unpin(key)
         check_size(response, opts.max_bytes)
         return response
 
@@ -604,6 +767,7 @@ class AsyncBrowserSession(BrowserSession):
         from playwright.async_api import async_playwright
 
         try:
+            self._start_egress()
             self._pw = await async_playwright().start()
             if self._cdp_url:
                 self._browser = await self._pw.chromium.connect_over_cdp(self._cdp_url)
@@ -635,6 +799,7 @@ class AsyncBrowserSession(BrowserSession):
         if pw is not None:
             with contextlib.suppress(Exception):
                 await pw.stop()
+        await asyncio.to_thread(self._stop_egress)
 
     async def save_state(self, path: str | Path) -> Path:  # type: ignore[override]
         p = _private_file(path)
@@ -657,10 +822,14 @@ class AsyncBrowserSession(BrowserSession):
         opts = _Options(url, kwargs, self._defaults)
         if self._check_robots:
             await robots.shared_cache().check_async(url, self._robots_fetch)
-        page = await self._context.new_page()
+        key = await asyncio.to_thread(self._pin, url)
+        popups: list[Any] = []
+        page: Any = None
         try:
+            page = await self._context.new_page()
+            _track_popups(page, popups)
             target = _host(url)
-            self._target = target
+            self._clear_refusals()
 
             async def guard(route: Any) -> None:
                 decision = await self._decide_async(
@@ -682,13 +851,22 @@ class AsyncBrowserSession(BrowserSession):
                 nav = await page.goto(url, wait_until=opts.wait_until, timeout=opts.timeout)
             except Exception as e:
                 if not _is_download(e, downloads):
+                    self._refused_error(e)
                     raise
                 dl = downloads[0] if downloads else await page.wait_for_event("download", timeout=opts.timeout)
                 response = await self._from_download_async(dl, url, navs[-1] if navs else None, opts)
             else:
                 response = await self._from_page_async(page, nav, url, opts)
         finally:
-            await page.close()
+            if page is not None:
+                with contextlib.suppress(Exception):
+                    await page.close()
+            i = 0
+            while i < len(popups):
+                with contextlib.suppress(Exception):
+                    await popups[i].close()
+                i += 1
+            self._unpin(key)
         check_size(response, opts.max_bytes)
         return response
 
@@ -763,6 +941,16 @@ class AsyncBrowserSession(BrowserSession):
             opts.selector_config,
             encoding=_encoding(headers),
         )
+
+
+def _track_popups(page: Any, out: list[Any]) -> None:
+    """Popups abertos por esta página, e os abertos por eles, só deste fetch (não os de um fetch simultâneo)."""
+
+    def on_popup(popup: Any) -> None:
+        out.append(popup)
+        _track_popups(popup, out)
+
+    page.on("popup", on_popup)
 
 
 async def _maybe_await(value: Any) -> Any:

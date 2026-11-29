@@ -124,12 +124,11 @@ def test_proxy_authorization_como_header_e_recusado():
     assert exc.value.code == "RSP-P003" and SEGREDO not in str(exc.value)
 
 
-def test_navegador_passa_credencial_do_proxy_separada_do_server():
-    kw = browser.BrowserSession(proxy=PROXY)._launch_kwargs()["proxy"]
-    assert kw == {"server": "http://proxy.exemplo:8080", "username": "cliente-br", "password": SEGREDO}
-    assert browser.BrowserSession(proxy="http://proxy.exemplo:8080")._launch_kwargs()["proxy"] == {
-        "server": "http://proxy.exemplo:8080"
-    }
+def test_navegador_nao_passa_o_proxy_do_usuario_ao_chromium():
+    """O Chromium sai pelo proxy de saída local, que encadeia o do usuário: a credencial nem chega ao argv."""
+    s = browser.BrowserSession(proxy=PROXY)
+    assert "proxy" not in s._launch_kwargs()
+    assert SEGREDO not in repr(s._launch_kwargs()) and SEGREDO not in repr(s._context_kwargs())
 
 
 def test_trocar_de_sid_para_sair_por_outro_proxy_no_mesmo_dominio_e_p006(site, tmp_path):

@@ -244,6 +244,7 @@ def build_server(contact: str | None = None, allow_private: bool = False, allow_
             locale=locale,
             disable_resources=disable_resources,
             allow_private=allow_private,
+            public_target=True,  # o alvo também precisa ser público, conferido no IP que o proxy de saída usa
         )
         await _guarded(session.__aenter__)
         sid = uuid.uuid4().hex[:8]
