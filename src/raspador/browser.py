@@ -501,7 +501,7 @@ class BrowserSession:
             navs: list[Any] = []
             downloads: list[Any] = []
             page.on("response", lambda r: navs.append(r) if _main_navigation(page, r) else None)
-            page.on("download", downloads.append)
+            page.on("download", lambda d: downloads.append(d))  # builtin não serve: o Playwright marca o handler
             try:
                 nav = page.goto(url, wait_until=opts.wait_until, timeout=opts.timeout)
             except Exception as e:
@@ -655,7 +655,7 @@ class AsyncBrowserSession(BrowserSession):
             navs: list[Any] = []
             downloads: list[Any] = []
             page.on("response", lambda r: navs.append(r) if _main_navigation(page, r) else None)
-            page.on("download", downloads.append)
+            page.on("download", lambda d: downloads.append(d))  # builtin não serve: o Playwright marca o handler
             try:
                 nav = await page.goto(url, wait_until=opts.wait_until, timeout=opts.timeout)
             except Exception as e:

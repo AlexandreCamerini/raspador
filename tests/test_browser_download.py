@@ -110,6 +110,7 @@ class PaginaFalsa:
         self.main_frame = object()
 
     def on(self, evento, fn):
+        fn._pw_impl_instance_ = None  # como o Playwright: um builtin (list.append) quebra aqui
         self.handlers.setdefault(evento, []).append(fn)
 
     def _emitir(self, evento, valor):
