@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Literal, cast
 from urllib.parse import urljoin, urlsplit
 
 import anyio
@@ -533,6 +533,8 @@ class Spider(_UpstreamSpider):
     policy_override: ClassVar[str | None] = None
     audit_path: ClassVar[str | Path | None] = None
     proxy_pool: ClassVar[ProxyPool | None] = None
+    # ordem da fila para requests de mesma prioridade: bfs por nível, dfs fundo primeiro (o engine do upstream lê)
+    crawl_strategy: ClassVar[Literal["bfs", "dfs"]] = "bfs"
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

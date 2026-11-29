@@ -6,6 +6,7 @@ import importlib.metadata
 import inspect
 from pathlib import Path
 
+import pytest
 from scrapling.engines.static import _ASyncSessionLogic
 from scrapling.fetchers import FetcherSession
 from scrapling.spiders import SessionManager
@@ -200,3 +201,15 @@ def test_snapshot_de_shadow_dom_do_upstream_existe_e_so_le_root_aberto():
     from scrapling.engines.toolbelt.convertor import SHADOW_SNAPSHOT_JS
 
     assert "node.shadowRoot" in SHADOW_SNAPSHOT_JS and "attachShadow" not in SHADOW_SNAPSHOT_JS
+
+
+def test_engine_le_crawl_strategy_do_spider_e_scheduler_so_aceita_bfs_e_dfs():
+    from scrapling.spiders.scheduler import Scheduler
+
+    assert 'crawl_strategy=getattr(spider, "crawl_strategy", "bfs")' in inspect.getsource(CrawlerEngine.__init__)
+    assert Scheduler(crawl_strategy="dfs")._lifo is True
+    assert Scheduler()._lifo is False
+    with pytest.raises(ValueError):
+        Scheduler(crawl_strategy="BFS")  # type: ignore[arg-type]
+    # retomada do DFS: o checkpoint volta em ordem reversa para o mais novo sair primeiro
+    assert "reversed(data.requests) if self._lifo" in inspect.getsource(Scheduler.restore)
