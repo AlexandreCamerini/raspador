@@ -132,6 +132,24 @@ guarda. O robots.txt é checado antes de abrir a aba e de novo na URL final, se 
 mudou. `BrowserSession(check_robots=False)` pula a checagem prévia: é o
 que o spider usa, porque o engine já consultou o robots.txt antes.
 
+Arquivos também vêm pelo navegador. Um corpo que não é HTML (imagem, JSON, texto) volta cru em `page.body`, com o
+status e os headers da resposta, como no Scrapling. Um anexo que o Chromium baixa (`Content-Disposition:
+attachment`, PDF) é lido do disco do download e apagado em seguida:
+
+```python
+from pathlib import Path
+
+with browser.BrowserSession() as b:
+    pdf = b.fetch("https://exemplo.com.br/relatorio.pdf")
+    Path("relatorio.pdf").write_bytes(pdf.body)
+```
+
+O download passa pelas mesmas guardas da navegação. A URL final é checada contra endereço interno e no robots.txt
+antes de o arquivo ser lido. Um `Content-Length` acima de `max_bytes` é recusado sem esperar o corpo. Sem esse
+header, o tamanho é conferido no arquivo, antes de lê-lo para a memória. Se a navegação não entregou resposta, o
+`status` fica 0. Na sessão assíncrona, a espera pelo fim do download tem o teto de `timeout`. Na síncrona, não tem
+(o Playwright não oferece). Um download disparado por clique dentro de `page_action` não é capturado.
+
 ### Spider
 
 ```python
@@ -233,6 +251,9 @@ URL final. Se uma checagem falhar, nenhuma imagem é devolvida. A imagem não pa
 por CSS não aparece, mas texto visível na imagem chega ao modelo como qualquer conteúdo da página. Acima de 2 MB,
 a imagem é recusada (`RSP-M008`).
 
+As ferramentas de texto (`make_request`, `session_make_request`, `browser_fetch`) recusam corpo binário com
+`RSP-M009` em vez de devolver lixo: o MCP não baixa arquivo. Para isso, use a biblioteca.
+
 ## Códigos de erro
 
 | Código | Significado |
@@ -252,7 +273,7 @@ a imagem é recusada (`RSP-M008`).
 | RSP-N001 / N002 / N003 | falha de rede, redirect para endereço interno, resposta maior que o limite (20 MiB) |
 | RSP-B001 / B002 | o Chromium não abriu, ou a página não carregou |
 | RSP-F001 … F004 | crawldir inseguro ou em uso, falha ao gravar, arquivo de estado do navegador ausente |
-| RSP-M001 … M008 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot sem elemento, screenshot acima de 2 MB |
+| RSP-M001 … M009 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot sem elemento, screenshot acima de 2 MB, corpo binário (PDF, imagem) pedido como texto |
 | RSP-H\<status\> | o servidor respondeu HTTP 4xx/5xx |
 
 ## Limites conhecidos
@@ -273,6 +294,8 @@ a imagem é recusada (`RSP-M008`).
   porque quem escolhe a URL é você.
 - O limite de 20 MiB é conferido depois do download, e o robots.txt não tem limite próprio: um servidor hostil
   pode fazer o processo usar muita memória antes da recusa.
+  No anexo do navegador, a memória fica protegida (o tamanho é conferido no arquivo antes da leitura), mas o
+  Chromium grava o arquivo inteiro em disco antes disso.
 - Fora do Spider não há intervalo entre requisições: um laço em Python ou o modelo via MCP batem no site na
   velocidade pedida.
 - O checkpoint do `crawldir` é um pickle do upstream com as requisições pendentes, incluindo headers e cookies do

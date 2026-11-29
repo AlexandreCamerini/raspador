@@ -90,7 +90,10 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
   imagem sem sanitização: texto visível nela chega ao modelo do mesmo jeito.
 - **Limites de tamanho conferidos depois do download.** O teto de 20 MiB é checado com a resposta já em memória, e
   o robots.txt não tem teto próprio. Um servidor hostil (ou uma bomba de compressão) pode fazer o processo usar
-  muita memória antes da recusa.
+  muita memória antes da recusa. No navegador, um anexo com `Content-Length` acima do teto é recusado antes de ser
+  esperado, e sem o header o tamanho é conferido no arquivo antes de ir para a memória. Mas o Chromium grava o
+  arquivo inteiro na pasta temporária antes da conferência, e na sessão síncrona a espera pelo download não tem
+  prazo: um servidor hostil pode ocupar disco ou segurar o fetch.
 - **Checkpoint em pickle.** O `crawldir` guarda as requisições pendentes, com headers e cookies, no formato pickle
   do Scrapling, que executa código ao ser carregado. Nunca reutilize um `crawldir` recebido de outra pessoa e não o
   commite.
