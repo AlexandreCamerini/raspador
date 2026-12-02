@@ -61,15 +61,20 @@ def check_url(url: Any) -> None:
     modelo (MCP) leria arquivos locais."""
     if not isinstance(url, str) or not url.strip():
         raise InvalidURL(str(url or ""), "vazia")
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+        _ = parts.port  # porta não numérica ou fora de 0..65535
+    except ValueError as e:  # colchete sem fechar, IPv6 inválido, porta inválida
+        raise InvalidURL(url, f"malformada ({e})") from None
     if parts.scheme.lower() not in {"http", "https"}:
         raise InvalidURL(url, f"esquema {parts.scheme or '(nenhum)'!r} não permitido")
-    if not parts.hostname:
+    if not hostname:
         raise InvalidURL(url, "sem host")
     if "%" in parts.netloc.rpartition("@")[2]:
         raise InvalidURL(url, "host com percent-encoding")  # o curl decodifica; a chave de afinidade não
     try:
-        canonical_host(parts.hostname)
+        canonical_host(hostname)
     except ValueError as e:
         raise InvalidURL(url, f"host inválido ({e})") from None
 

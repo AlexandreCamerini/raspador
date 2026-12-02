@@ -61,6 +61,7 @@ from raspador.policy import (
     check_request_kwargs,
     check_session,
     check_spider_class,
+    override_ativo,
 )
 from raspador.proxies import POOL_REQUEST_HEADERS, ProxyPool, entry_url
 from raspador.robots import RobotsDenied, RobotsUnavailable
@@ -572,7 +573,7 @@ class Spider(_UpstreamSpider):
         if self.development_mode and not self.development_cache_dir:
             # o padrão do upstream é .scrapling_cache/<nome>; o do raspador já está no .gitignore
             self.development_cache_dir = f".raspador-cache/{self.name}"
-        if self.policy_override:
+        if override_ativo(self.policy_override):
             self._audit.record("policy_override", detail=self.policy_override)
 
     def start(self, use_uvloop: bool = False, **backend_options: Any):

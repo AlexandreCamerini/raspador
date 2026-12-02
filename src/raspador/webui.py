@@ -139,10 +139,13 @@ def _descrever(e: Exception) -> dict[str, Any] | None:
     if isinstance(e, RobotsDenied):
         dica = "o raspador sempre respeita o robots.txt; peça acesso ao dono do site."
         return _erro_rsp(e.code, _sem_codigo(e), dica)
+    if isinstance(e, http.InternalAddressBlocked):
+        # URL inicial interna: só cai aqui sem --allow-private (com a flag a checagem nem roda)
+        dica = "endereço interno só com o painel iniciado por `raspador ui --allow-private`."
+        return _erro_rsp(e.code, _sem_codigo(e), dica)
     if isinstance(e, http.RedirectBlocked):
-        return _erro_rsp(
-            e.code, _sem_codigo(e), "endereço interno só com o painel iniciado por `raspador ui --allow-private`."
-        )
+        dica = "redirect para endereço interno é sempre recusado, mesmo com a rede privada liberada; use a URL final."
+        return _erro_rsp(e.code, _sem_codigo(e), dica)
     if isinstance(e, http.InvalidURL | InvalidSelector | InvalidProxy | http.ResponseTooLarge | BrowserUnavailable):
         return _erro_rsp(getattr(e, "code", None), _sem_codigo(e))
     if isinstance(e, CurlError | RequestException | OSError):
@@ -214,6 +217,8 @@ class Painel:
         self.contact = contact
         self.allow_private = allow_private
         self._hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:  # o navegador omite a porta padrão no Host e no Origin
+            self._hosts |= {"127.0.0.1", "localhost"}
         self._origins = {f"http://{h}" for h in self._hosts}
         self._navegador = threading.Lock()  # Playwright síncrono: um navegador por vez
 

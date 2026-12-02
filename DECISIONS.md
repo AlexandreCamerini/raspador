@@ -478,3 +478,23 @@
   riscos do SECURITY.md e foi para "Corrigido depois da 0.1.2". O painel com JavaScript ligado usa a mesma sessão de
   navegador e herda a correção.
 
+## 2026-12-02: Correções do ultrareview do painel
+
+- O que mudou: oito dos nove achados (todos nit) do ultrareview do PR 7. O nono, a terceira cópia do mapeamento de
+  exceção, continua como dívida registrada acima.
+- URL malformada (`http://[::1`, rótulo acima de 63 caracteres, nome acima de 253) vira `InvalidURL` em `check_url`,
+  antes de qualquer DNS. Antes, o `ValueError` do `urlsplit` ou do codec IDNA escapava e o painel respondia 500.
+- O painel separa as duas causas de `RSP-N002`. URL inicial interna sugere `--allow-private`. Redirect para endereço
+  interno diz que é sempre recusado, porque a flag não libera redirect.
+- Na porta 80 o navegador omite a porta no `Host` e no `Origin`; o painel aceita `127.0.0.1` e `localhost` sem porta
+  só nesse caso.
+- A página guarda no `localStorage` só `origin + pathname` da última URL: usuário, senha, query e fragmento não vão
+  para o disco. A URL completa continua só no campo.
+- A página relê o token em `hashchange`: colar a URL de um painel reiniciado na mesma aba não exige recarregar.
+- Política e auditoria usam o mesmo predicado, `override_ativo` (texto com algo além de espaço). Antes, um override
+  só de espaço não liberava o ritmo, mas ia para o log de auditoria como se tivesse liberado.
+- `download_delay` aceita qualquer `numbers.Real` finito (int, float, `Fraction`, numpy); slots aceita
+  `numbers.Integral`. `Decimal` continua recusado: não é `numbers.Real` e quebra o `loop.call_later` do upstream
+  (float + Decimal). A mensagem de slots não inteiro deixou de sugerir `policy_override`, que não resolve esse caso.
+- Testes: `tests/test_revisao_ui.py`.
+
