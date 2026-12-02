@@ -10,6 +10,7 @@ A regra é uma allowlist: o upstream repassa ao curl_cffi qualquer kwarg que nã
 from __future__ import annotations
 
 import math
+import numbers
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -332,6 +333,11 @@ def check_session(session: Any) -> None:
     check_headers(headers)
 
 
+def override_ativo(valor: Any) -> bool:
+    """`policy_override` só vale como texto com conteúdo. Política e auditoria usam o mesmo critério."""
+    return isinstance(valor, str) and bool(valor.strip())
+
+
 def check_spider_class(cls: type) -> None:
     """Valida os atributos de classe de um spider. Chamado em `__init_subclass__`."""
     if getattr(cls, "robots_txt_obey", True) is not True:
@@ -370,7 +376,8 @@ def check_spider_class(cls: type) -> None:
     delay = getattr(cls, "download_delay", MIN_DOWNLOAD_DELAY)
     slots = getattr(cls, "concurrent_requests_per_domain", 1)
     try:
-        delay_ok = not isinstance(delay, bool) and isinstance(delay, int | float) and math.isfinite(float(delay))
+        # numbers.Real cobre int, float, Fraction e numpy; Decimal fica de fora (o loop faz float + delay)
+        delay_ok = not isinstance(delay, bool) and isinstance(delay, numbers.Real) and math.isfinite(float(delay))
     except OverflowError:  # int maior que qualquer float
         delay_ok = False
     if not delay_ok:
@@ -380,18 +387,18 @@ def check_spider_class(cls: type) -> None:
             "RSP-P005",
             "download_delay",
             delay,
-            "precisa ser um número finito de segundos.",
+            "precisa ser um número real finito de segundos (int, float ou Fraction; Decimal não serve).",
             "use, por exemplo, download_delay = 1.0.",
         )
-    if isinstance(slots, bool) or not isinstance(slots, int):
+    if isinstance(slots, bool) or not isinstance(slots, numbers.Integral):
         raise PolicyError(
             "RSP-P005",
             "concurrent_requests_per_domain",
             slots,
-            "precisa ser um número inteiro de requisições simultâneas por domínio.",
-            'use de 1 a 4, ou declare policy_override = "motivo" na classe.',
+            "precisa ser um número inteiro de requisições simultâneas por domínio; override não muda isso.",
+            "use um inteiro, por exemplo concurrent_requests_per_domain = 1.",
         )
-    if isinstance(override, str) and override.strip():
+    if override_ativo(override):
         return
     if delay < MIN_DOWNLOAD_DELAY:
         raise PolicyError(
@@ -401,7 +408,7 @@ def check_spider_class(cls: type) -> None:
             f"abaixo de {MIN_DOWNLOAD_DELAY}s por domínio o crawl pode sobrecarregar o site.",
             'declare policy_override = "motivo" na classe; o motivo vai para o log de auditoria.',
         )
-    if not 1 <= slots <= MAX_SLOTS_PER_DOMAIN:
+    if not 1 <= int(slots) <= MAX_SLOTS_PER_DOMAIN:
         raise PolicyError(
             "RSP-P005",
             "concurrent_requests_per_domain",

@@ -72,6 +72,8 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
   - A API reaproveita `check_url`, `check_public_url` (salvo `--allow-private`), robots.txt e o sanitizador do
     MCP, e só faz GET.
   - A checagem de política monta a classe só com uma lista branca de atributos, sem `eval`.
+  - A página lembra só origem e caminho da última URL no `localStorage`; credencial, query e fragmento não ficam
+    gravados. O `Host` sem porta só é aceito quando o painel roda na porta 80.
 - **Sem execução de código arbitrário** no raspador: não há `eval`, `exec`, `pickle` próprio nem `shell=True`. O
   único `subprocess` é o `raspador install`, com lista de argumentos.
 - **Diretórios e arquivos.** O `crawldir` novo nasce com permissão 0700 e tem lock exclusivo. Um `crawldir` de outro

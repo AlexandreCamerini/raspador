@@ -41,8 +41,12 @@ def canonical_host(host: str) -> str:
             host = idna.encode(host, uts46=True, std3_rules=False).decode()
         except idna.IDNAError as e:
             raise ValueError(f"host IDN inválido: {e}") from None
-    if any(not label for label in host.split(".")):
+    labels = host.split(".")
+    if any(not label for label in labels):
         raise ValueError(f"host com rótulo vazio: {host!r}")
+    if any(len(label) > 63 for label in labels) or len(host) > 253:
+        # o codec IDNA do getaddrinfo levantaria UnicodeError no meio da checagem de rede
+        raise ValueError("host com rótulo acima de 63 caracteres ou nome acima de 253")
     return host
 
 

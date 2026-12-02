@@ -294,7 +294,7 @@ rede privada, a menos que seja iniciado com `--allow-private`. Opções: `--port
 | RSP-P002 | opção de evasão (impersonate, stealth, solver, impressão digital) |
 | RSP-P003 | header de disfarce, nome de header fora do padrão HTTP, ou credencial em header que vazaria (`Proxy-Authorization`) |
 | RSP-P004 | tentativa de desligar o robots.txt |
-| RSP-P005 | `download_delay` abaixo de 0,5 s ou `concurrent_requests_per_domain` fora de 1 a 4, sem `policy_override`; `download_delay` que não é número finito ou slots que não são inteiro, mesmo com override |
+| RSP-P005 | `download_delay` abaixo de 0,5 s ou `concurrent_requests_per_domain` fora de 1 a 4, sem `policy_override`; `download_delay` que não é número real finito (`Decimal` não serve) ou slots que não são inteiro, mesmo com override |
 | RSP-P006 | rotação de proxy, proxy por request, pool com navegador, ou dois proxies para o mesmo domínio na mesma execução |
 | RSP-P007 | sessão criada com os padrões de disfarce do upstream (use `http.spider_session()`) |
 | RSP-P009 | CDP remoto público (navegador de terceiros) |

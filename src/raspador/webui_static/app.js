@@ -13,10 +13,27 @@ function lerToken() {
   }
   try { return sessionStorage.getItem("raspador-token"); } catch (_) { return null; }
 }
-const TOKEN = lerToken();
+let TOKEN = lerToken();
+// colar a URL nova (painel reiniciado) na mesma aba muda só o fragmento: a página não recarrega
+window.addEventListener("hashchange", () => {
+  const novo = lerToken();
+  if (novo) {
+    TOKEN = novo;
+    $("sem-token").hidden = true;
+  }
+});
 
 function guardar(chave, valor) {
   try { localStorage.setItem("raspador-ui:" + chave, valor); } catch (_) { /* preferência opcional */ }
+}
+// a URL lembrada fica no disco do navegador: sem usuário e senha, query nem fragmento
+function semCredencial(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.origin + u.pathname : "";
+  } catch (_) {
+    return "";
+  }
 }
 function lembrar(chave) {
   try { return localStorage.getItem("raspador-ui:" + chave); } catch (_) { return null; }
@@ -136,7 +153,8 @@ $("form-ler").addEventListener("submit", async (ev) => {
     $("ler-estado").textContent = "Confira os campos marcados.";
     return;
   }
-  guardar("url", url);
+  const lembrada = semCredencial(url);
+  if (lembrada) guardar("url", lembrada);  // URL inválida não apaga a última boa
   guardar("formato", fLer.formato.value);
   const dados = { url, formato: fLer.formato.value, max_chars: maxChars, timeout, js: fLer.js.checked };
   if (fLer.seletor.value.trim()) dados.css_selector = fLer.seletor.value.trim();
