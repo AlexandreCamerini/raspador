@@ -17,18 +17,13 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
-from curl_cffi import CurlError
-from curl_cffi.requests.exceptions import RequestException
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from playwright.async_api import Error as PlaywrightError
 from pydantic import Field
 
-from raspador import http
-from raspador._render import Format, InvalidSelector, check_selector, render
-from raspador.browser import AsyncBrowserSession, BrowserUnavailable
-from raspador.policy import PolicyError
-from raspador.robots import RobotsDenied, RobotsUnavailable
+from raspador import erros, http
+from raspador._render import Format, check_selector, render
+from raspador.browser import AsyncBrowserSession
 
 TOOL_NAMES = (
     "make_request",
@@ -87,24 +82,16 @@ async def _guarded(call: Callable[[], Awaitable[Any]]) -> Any:
     """Erros conhecidos viram ToolError com código e dica; o resto sobe como bug."""
     try:
         return await call()
-    except PolicyError as e:
-        raise ToolError(f"{e}\n  não há contorno: esta opção não existe no raspador.") from e
-    except RobotsUnavailable as e:
-        raise ToolError(f"{e} Confira a rede e o proxy do servidor MCP; o site não negou nada.") from e
-    except RobotsDenied as e:
-        raise ToolError(f"{e} Não há contorno: o raspador sempre respeita o robots.txt.") from e
-    except (http.InvalidURL, InvalidSelector, http.RedirectBlocked, http.ResponseTooLarge, BrowserUnavailable) as e:
-        raise ToolError(str(e)) from e
-    except PlaywrightError as e:
-        raise ToolError(f"RSP-B002: o navegador não carregou a página ({type(e).__name__}).") from e
-    except (CurlError, RequestException, OSError) as e:
-        raise ToolError(f"RSP-N001: falha de rede ({type(e).__name__}).") from e
+    except Exception as e:
+        f = erros.descrever(e, "mcp")
+        if f is None:
+            raise
+        raise ToolError(erros.texto(f)) from e
 
 
 def _check_status(page: Any) -> None:
     if page.status >= 400:
-        dica = " O raspador não contorna bloqueios." if page.status in {401, 403, 407, 429} else ""
-        raise ToolError(f"RSP-H{page.status}: o servidor respondeu HTTP {page.status} em {page.url}.{dica}")
+        raise ToolError(erros.texto(erros.falha_http(page.status, page.url)))
 
 
 class _NoElement(Exception):

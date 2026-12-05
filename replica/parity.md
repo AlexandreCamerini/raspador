@@ -7,8 +7,8 @@ Score gerado por `parity.py replica/features.csv`; números abaixo são a saída
 
 | métrica | valor |
 | --- | --- |
-| Overall | 91.1 / 100 (= feature score; não há layout) |
-| Feature score | 91.1 (74 features pontuadas; 10 skip de evasão e 2 de rede/comunidade fora) |
+| Overall | 91.4 / 100 (= feature score; não há layout) |
+| Feature score | 91.4 (74 features pontuadas; 10 skip de evasão e 2 de rede/comunidade fora) |
 | Must-haves | 25 de 25 |
 | Layout score | n/a: biblioteca + CLI + MCP, sem tela. `imgdiff.py` não se aplica |
 | Bugs abertos | 0 de qualquer severidade (bugs.md: BUG-001 a 009 fixed; C3, C4, C5 fechados) |
@@ -16,7 +16,7 @@ Score gerado por `parity.py replica/features.csv`; números abaixo são a saída
 Correção da matriz nesta rodada: três linhas de parsing (TextHandler/AttributesHandler, `find_similar`, geração de
 seletor CSS/XPath) estavam `no` embora funcionem via `raspador.Selector`, que herda o parser do upstream. Agora têm
 teste de contrato e estão `yes`. Efeito: 80.3 → 84.2; depois o ProxyPool v1 (ProxyRotator `partial`) levou a 84.9.
-Em 2026-11-28 o benchmark de parsing (`benchmarks/parsing.py`, travado em `tests/test_benchmark_parsing.py`) virou `yes`: 84.9 → 86.2; os testes dos lifecycle hooks (`tests/test_lifecycle_hooks.py`) levaram a 86.8; o Retry-After próprio e a caracterização do AutoThrottle (`tests/test_retry_after.py`), a 88.2; o backend de storage plugável (`adaptive.configure(storage=...)`), a 88.8; o MCP `browser_screenshot` (`partial`, sem observe), a 89.1; o download de arquivos pelo navegador (`tests/test_browser_download.py`), a 89.8; o `pierce_shadow` (`tests/test_shadow_dom.py`), a 90.5; a estratégia BFS/DFS (`crawl_strategy`, `tests/test_crawl_strategy.py`), a 91.1. Nada foi marcado `yes` sem teste.
+Em 2026-11-28 o benchmark de parsing (`benchmarks/parsing.py`, travado em `tests/test_benchmark_parsing.py`) virou `yes`: 84.9 → 86.2; os testes dos lifecycle hooks (`tests/test_lifecycle_hooks.py`) levaram a 86.8; o Retry-After próprio e a caracterização do AutoThrottle (`tests/test_retry_after.py`), a 88.2; o backend de storage plugável (`adaptive.configure(storage=...)`), a 88.8; o MCP `browser_screenshot` (`partial`, sem observe), a 89.1; o download de arquivos pelo navegador (`tests/test_browser_download.py`), a 89.8; o `pierce_shadow` (`tests/test_shadow_dom.py`), a 90.5; a estratégia BFS/DFS (`crawl_strategy`, `tests/test_crawl_strategy.py`), a 91.1; em 2026-12-05 o teste de extração ponta a ponta do ShopifySpider (`tests/test_m4_templates.py`), a 91.4. Nada foi marcado `yes` sem teste.
 
 ## Verdict
 
@@ -32,11 +32,11 @@ com permissão. "Better than the original" não se aplica: `/replica-entrepreneu
 - integration                   50.0  (1 features)
 - fetch-http                    84.2  (8 features)
 - cli                           90.9  (5 features)
-- templates                     93.8  (5 features)
 - spiders                       97.1  (15 features)
 - fetch-browser                100.0  (12 features)
 - parsing                      100.0  (11 features)
 - adaptive                     100.0  (3 features)
+- templates                    100.0  (5 features)
 - output                       100.0  (2 features)
 - quality                      100.0  (1 features)
 
@@ -56,7 +56,6 @@ com permissão. "Better than the original" não se aplica: `/replica-entrepreneu
 - [could] mcp: MCP: browser_extract (snapshot com refs, HTML, Markdown, texto, busca por regex), partial  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession; should→could: MCP adiado para M4 | M4: browser_fetch devolve markdown/html/text sanitizado com seletor; snapshot com refs de elemento não feito)
 - [could] mcp: MCP: network_requests e network_request, partial  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession; should→could: MCP adiado para M4 | M4: browser_network_requests/request sobre o NetworkRecorder; sem teste MCP ponta a ponta com Chromium | id corrigido para network_id (o upstream não grava request_id); contrato fixa a chave)
 - [could] mcp: MCP: screenshot (viewport, página, elemento) e observe, partial  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession; | browser_screenshot: viewport, página (corte 8000 px) e elemento em JPEG com teto de 2 MB; captura no fetch guardado; observe não feito; tests/test_mcp_screenshot.py)
-- [could] templates: ShopifySpider (produtos públicos, um item por variante), partial  ([M4] exposto pela camada; lê o JSON público da loja; respeitar os ToS da loja | M4: herança; robots da loja testado; extração de produtos sem teste próprio)
 
 ## Left out on purpose (not scored)
 - Solver de Cloudflare Turnstile/Interstitial (solve_cloudflare): família de evasão anti-bot: evasão de detecção, normalmente viola os ToS do alvo; fora do escopo

@@ -31,14 +31,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Any, cast
 
-from curl_cffi import CurlError
-from curl_cffi.requests.exceptions import RequestException
-
-from raspador import __version__, http
-from raspador._render import InvalidSelector, check_selector, render
-from raspador.browser import BrowserUnavailable
-from raspador.policy import InvalidProxy, PolicyError, default_user_agent
-from raspador.robots import RobotsDenied, RobotsUnavailable
+from raspador import __version__, erros, http
+from raspador._render import check_selector, render
+from raspador.policy import PolicyError, default_user_agent
 
 log = logging.getLogger("raspador.webui")
 
@@ -118,45 +113,15 @@ def _erro_rsp(code: str | None, mensagem: str, hint: str | None = None, **extra:
     return {"ok": False, "erro": {"code": code, "message": mensagem, "hint": hint, **extra}}
 
 
-def _sem_codigo(e: Exception) -> str:
-    texto = str(e)
-    return texto.split(": ", 1)[1] if texto.startswith("RSP-") and ": " in texto else texto
-
-
 def _descrever(e: Exception) -> dict[str, Any] | None:
     """Erro conhecido da biblioteca em {code, message, hint}; None para o que é bug."""
-    if isinstance(e, PolicyError):
-        return _erro_rsp(
-            e.code,
-            f"a opção {e.option} não é permitida.",
-            e.alternative,
-            option=e.option,
-            reason=e.reason,
-            alternative=e.alternative,
-        )
-    if isinstance(e, RobotsUnavailable):
-        return _erro_rsp(e.code, _sem_codigo(e), "confira a rede e o proxy; o site não negou nada.")
-    if isinstance(e, RobotsDenied):
-        dica = "o raspador sempre respeita o robots.txt; peça acesso ao dono do site."
-        return _erro_rsp(e.code, _sem_codigo(e), dica)
-    if isinstance(e, http.InternalAddressBlocked):
-        # URL inicial interna: só cai aqui sem --allow-private (com a flag a checagem nem roda)
-        dica = "endereço interno só com o painel iniciado por `raspador ui --allow-private`."
-        return _erro_rsp(e.code, _sem_codigo(e), dica)
-    if isinstance(e, http.RedirectBlocked):
-        dica = "redirect para endereço interno é sempre recusado, mesmo com a rede privada liberada; use a URL final."
-        return _erro_rsp(e.code, _sem_codigo(e), dica)
-    if isinstance(e, http.InvalidURL | InvalidSelector | InvalidProxy | http.ResponseTooLarge | BrowserUnavailable):
-        return _erro_rsp(getattr(e, "code", None), _sem_codigo(e))
-    if isinstance(e, CurlError | RequestException | OSError):
-        return _erro_rsp("RSP-N001", f"falha de rede ({type(e).__name__}).", "confira a conexão e o proxy.")
-    try:
-        from playwright.sync_api import Error as PlaywrightError
-    except ImportError:  # pragma: no cover - playwright vem com scrapling[fetchers]
+    f = erros.descrever(e, "ui")
+    if f is None:
         return None
-    if isinstance(e, PlaywrightError):
-        return _erro_rsp("RSP-B002", f"o navegador não carregou a página ({type(e).__name__}).")
-    return None
+    if f.policy is not None:
+        p = f.policy
+        return _erro_rsp(f.code, f.message, f.hint, option=p.option, reason=p.reason, alternative=p.alternative)
+    return _erro_rsp(f.code, f.message, f.hint)
 
 
 def _campo(dados: dict[str, Any], nome: str, tipo: type | tuple[type, ...], padrao: Any) -> Any:
@@ -324,8 +289,8 @@ class Painel:
         status = int(getattr(page, "status", 0) or 0)
         final = str(getattr(page, "url", url) or url)
         if status >= 400:
-            hint = "o raspador não contorna bloqueios." if status in {401, 403, 407, 429} else None
-            return _erro_rsp(f"RSP-H{status}", f"o servidor respondeu HTTP {status} em {final}.", hint)
+            f = erros.falha_http(status, final)
+            return _erro_rsp(f.code, f.message, f.hint)
         base = {"ok": True, "status": status, "url_final": final, "ms": ms}
         headers = getattr(page, "headers", None) or {}
         ctype = next((str(v) for k, v in headers.items() if k.lower() == "content-type"), "").lower()

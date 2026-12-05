@@ -370,6 +370,7 @@
   a mesma checagem do `__init_subclass__`. O código gerado usa `repr` nas strings: o valor do usuário não vira código.
 - O mapeamento de exceção para `{code, message, hint}` é uma terceira cópia, ao lado do `_guarded` do MCP e do
   `_run_fetch` da CLI. Unificar as três fica como dívida: mexer nas mensagens do MCP e da CLI está fora deste lote.
+  (Paga em 2026-12-05: `raspador.erros`.)
 - Fora da v1: crawl com progresso, `pytest` pela página e escrita de arquivo de configuração. O painel testa
   configuração; quem roda o spider é o código do usuário.
 - Testes: `tests/test_webui.py` com 85 casos (portões, guardas reaproveitadas, política, código gerado e um smoke
@@ -497,4 +498,26 @@
   `numbers.Integral`. `Decimal` continua recusado: não é `numbers.Real` e quebra o `loop.call_later` do upstream
   (float + Decimal). A mensagem de slots não inteiro deixou de sugerir `policy_override`, que não resolve esse caso.
 - Testes: `tests/test_revisao_ui.py`.
+
+## 2026-12-05: Mapeamento de erro único (`raspador.erros`)
+
+- O que mudou: o achado 9 do ultrareview, a dívida registrada no painel. CLI (`_run_fetch`), MCP (`_guarded`,
+  `_check_status`) e painel (`_descrever`) traduziam as mesmas exceções em três cópias, e a dica do `RSP-N002`
+  corrigida no painel continuava errada nas outras duas. Agora `erros.descrever(e, canal)` devolve uma `Falha`
+  (código, mensagem, dica, tipo, detalhe e, se for o caso, o `PolicyError`), e `erros.falha_http` cobre o HTTP >= 400.
+- Cada frente só decide a forma: a CLI mapeia o tipo para o código de saída (uso 2, política 3, rede 5, bloqueio 6),
+  o MCP junta tudo numa linha de `ToolError` e o painel devolve JSON. O código RSP e o código de saída não mudaram.
+- O canal entra só onde a dica precisa nomear algo do próprio canal: a flag de proxy da CLI, o
+  `raspador mcp --allow-private` ou `raspador ui --allow-private`, e `--timeout`/`--wait-selector` contra `timeout`.
+- Exceção que o módulo não conhece devolve None e a frente relança: bug continua aparecendo como bug.
+- Mudou de texto, sem mudar código: o MCP passa a mandar dica em redirect bloqueado, proxy inválido e rede, e a CLI
+  diz o tipo da exceção de rede na mensagem (o `repr` completo segue só no `-v`).
+- A redação de credencial passou para `erros`. Antes só a CLI passava a mensagem por `redact`, então MCP e painel
+  devolviam `usuário:senha@` de URL em erro de robots, redirect e HTTP. Furo anterior a este lote, achado pela
+  revisão independente.
+- O `--report json` da CLI mantém a forma de antes para erro de política: `message` com o texto completo (motivo e
+  alternativa) e `hint` nulo.
+- Testes: `tests/test_erros.py`, com cada exceção conhecida nos três canais, bug não mascarado (inclusive no
+  `_guarded` do MCP), dica de redirect sem `--allow-private`, credencial redigida nos três canais, o JSON de política
+  da CLI e uma checagem de que as três frentes chamam `erros.descrever`.
 

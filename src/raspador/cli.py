@@ -12,18 +12,18 @@ from pathlib import Path
 from typing import Any
 
 import click
-from curl_cffi import CurlError
-from curl_cffi.requests.exceptions import RequestException
-from playwright.sync_api import Error as PlaywrightError  # sempre presente via scrapling[fetchers]
 
-from raspador import _ui, http
+from raspador import _ui, erros, http
 from raspador._redact import redact
-from raspador._render import Format, InvalidSelector, check_selector, format_for_path, render
-from raspador.browser import BrowserUnavailable
-from raspador.policy import InvalidProxy, PolicyError
-from raspador.robots import RobotsDenied, RobotsUnavailable
+from raspador._render import Format, check_selector, format_for_path, render
+from raspador.policy import PolicyError
 
-_BLOCK_STATUS = {401, 403, 407, 429}
+_SAIDA = {
+    "uso": _ui.EXIT_USAGE,
+    "politica": _ui.EXIT_POLICY,
+    "rede": _ui.EXIT_NETWORK,
+    "bloqueio": _ui.EXIT_BLOCKED,
+}
 
 
 def _parse_headers(values: tuple[str, ...]) -> dict[str, str]:
@@ -101,86 +101,24 @@ def _run_fetch(
     stdout_format: Format = "text",
 ) -> None:
     """Busca, trata erros e grava a saída; comum a get/post/put/delete e fetch (navegador)."""
+    started = time.monotonic()
     try:
         http.check_url(url)
         check_selector(css_selector)
-    except (http.InvalidURL, InvalidSelector) as e:
-        ctx.fail(_ui.EXIT_USAGE, e.code, str(e).split(": ", 1)[1], url=url)
-        return
-    started = time.monotonic()
-    try:
         page = do_fetch()
-    except InvalidProxy as e:
-        ctx.fail(_ui.EXIT_USAGE, e.code, str(e).split(": ", 1)[1], url=url)
-        return
-    except PolicyError as e:
-        ctx.fail(_ui.EXIT_POLICY, e.code, str(e), url=url, policy_err=e)
-        return
-    except RobotsUnavailable as e:
-        ctx.fail(
-            _ui.EXIT_NETWORK,
-            e.code,
-            str(e).split(": ", 1)[1],
-            url=url,
-            hint="confira a rede e o proxy (--proxy / RASPADOR_PROXY); o site não negou nada.",
-        )
-        return
-    except RobotsDenied as e:
-        ctx.fail(
-            _ui.EXIT_BLOCKED,
-            e.code,
-            f"o robots.txt não permite {url} para o raspador.",
-            url=url,
-            hint="o raspador sempre respeita o robots.txt; peça acesso ao dono do site.",
-        )
-        return
-    except (http.RedirectBlocked, http.ResponseTooLarge) as e:
-        ctx.fail(_ui.EXIT_NETWORK, e.code, str(e).split(": ", 1)[1], url=url)
-        return
-    except BrowserUnavailable as e:
-        ctx.fail(
-            _ui.EXIT_NETWORK,
-            e.code,
-            "não foi possível abrir o Chromium.",
-            url=url,
-            hint="rode raspador install para baixar o Chromium.",
-            detail=repr(e.__cause__),
-        )
-        return
-    except PlaywrightError as e:
-        ctx.fail(
-            _ui.EXIT_NETWORK,
-            "RSP-B002",
-            "o navegador não conseguiu carregar a página (tempo esgotado ou erro de rede).",
-            url=url,
-            hint="se o conteúdo vem por JavaScript, aumente --timeout ou confira o --wait-selector.",
-            detail=repr(e),
-        )
-        return
-    except (CurlError, RequestException, OSError) as e:  # rede; bug do raspador cai fora e sai com 1
-        ctx.fail(
-            _ui.EXIT_NETWORK,
-            "RSP-N001",
-            "falha de rede ao acessar o endereço.",
-            url=url,
-            hint="confira o endereço e a conexão; use -v para ver a causa.",
-            detail=repr(e),
-        )
+    except Exception as e:  # o que `erros` não conhece é bug: sobe e sai com 1
+        f = erros.descrever(e, "cli")
+        if f is None:
+            raise
+        if f.policy is not None:  # o JSON de política leva o texto completo (motivo e alternativa), como sempre
+            ctx.fail(_SAIDA[f.tipo], f.code, str(f.policy), url=url, policy_err=f.policy)
+            return
+        ctx.fail(_SAIDA[f.tipo], f.code, f.message, url=url, hint=f.hint, detail=f.detail)
         return
     elapsed = time.monotonic() - started
     if page.status >= 400:
-        blocked = page.status in _BLOCK_STATUS
-        hint = (
-            "o raspador não tenta contornar bloqueios. Peça acesso ou use a API oficial do site." if blocked else None
-        )
-        ctx.fail(
-            _ui.EXIT_BLOCKED if blocked else _ui.EXIT_NETWORK,
-            f"RSP-H{page.status}",
-            f"o servidor respondeu HTTP {page.status} em {url}.",
-            url=url,
-            status=page.status,
-            hint=hint,
-        )
+        f = erros.falha_http(page.status, url)
+        ctx.fail(_SAIDA[f.tipo], f.code, f.message, url=url, status=page.status, hint=f.hint)
         return
     fmt = stdout_format if output == "-" else format_for_path(output)
     content = render(page, fmt, css_selector, sanitize=ai_targeted)

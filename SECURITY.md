@@ -74,6 +74,9 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
   - A checagem de política monta a classe só com uma lista branca de atributos, sem `eval`.
   - A página lembra só origem e caminho da última URL no `localStorage`; credencial, query e fragmento não ficam
     gravados. O `Host` sem porta só é aceito quando o painel roda na porta 80.
+- **Mensagem de erro sem credencial.** CLI, MCP e painel traduzem erro pelo mesmo módulo (`raspador.erros`), que
+  passa mensagem e detalhe por `redact`. Até 2026-12-05 só a CLI redigia: MCP e painel devolviam `usuário:senha@` da
+  URL em erro de robots, redirect e HTTP.
 - **Sem execução de código arbitrário** no raspador: não há `eval`, `exec`, `pickle` próprio nem `shell=True`. O
   único `subprocess` é o `raspador install`, com lista de argumentos.
 - **Diretórios e arquivos.** O `crawldir` novo nasce com permissão 0700 e tem lock exclusivo. Um `crawldir` de outro
