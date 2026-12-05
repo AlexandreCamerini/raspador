@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Literal
 from urllib.parse import urljoin
 
@@ -58,6 +59,33 @@ def format_for_path(path: str) -> Format:
 _EXTRA_HIDDEN = ".//*[@hidden] | .//input[translate(@type, 'HIDEN', 'hiden')='hidden'] | .//meta | .//link"
 # Invisíveis que o upstream mantém: tags Unicode (ASCII smuggling), controles bidi e marcas de direção.
 _INVISIBLE = re.compile(r"[\U000e0000-\U000e007f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
+# Invisíveis fora do `_INVISIBLE`: largura zero, seletores de variação (codificação usada para contrabandear texto),
+# operadores invisíveis, preenchimentos Hangul, braille vazio. Mais controles (Cc) e formato (Cf) por categoria.
+_INVISIVEIS_EXTRA = frozenset(
+    [
+        0x034F,
+        0x115F,
+        0x1160,
+        0x180E,
+        0x2800,
+        0x3164,
+        0xFFA0,
+        *range(0x180B, 0x1810),
+        *range(0xFE00, 0xFE10),
+        *range(0xE0100, 0xE01F0),
+    ]
+)
+_MANTER = frozenset("\n\t\r")
+
+
+def strip_invisible(text: str) -> str:
+    """Tira os caracteres que não aparecem para quem lê e servem para esconder instrução do modelo."""
+    text = _INVISIBLE.sub("", text)
+    return "".join(
+        c
+        for c in text
+        if c in _MANTER or (ord(c) not in _INVISIVEIS_EXTRA and unicodedata.category(c) not in ("Cf", "Cc"))
+    )
 
 
 def _sanitized(page: Any, body_only: bool) -> Any:
@@ -87,4 +115,4 @@ def render(page: Any, fmt: Format, selector: str | None = None, sanitize: bool =
         out = "\n".join(str(n.html_content) for n in nodes)
     else:
         out = "\n".join(str(n.get_all_text(separator="\n", strip=True)) for n in nodes)
-    return _INVISIBLE.sub("", out) if sanitize else out
+    return strip_invisible(out) if sanitize else out

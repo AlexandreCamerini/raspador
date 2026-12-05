@@ -245,10 +245,12 @@ quotes.toscrape.com e monta uma tabela."* Se o site negar no robots.txt, o Claud
 explica em vez de insistir.
 
 O servidor oferece estas ferramentas, todas sem evasão: `make_request`, `open_request_session`,
-`session_make_request`, `browser_open`, `browser_fetch`, `browser_screenshot`, `browser_network_requests`,
+`session_make_request`, `browser_open`, `browser_fetch`, `browser_screenshot`, `browser_extract`,
+`browser_network_requests`,
 `browser_network_request`, `list_sessions` e `close_session`. As páginas devolvidas por `make_request`, `session_make_request` e
 `browser_fetch` são sanitizadas: elementos ocultos por estilo inline, `hidden`, `aria-hidden`, `<template>`, inputs
-ocultos, metadados, comentários e caracteres invisíveis (largura zero, tags Unicode, controles bidi) são removidos.
+ocultos, metadados, comentários e caracteres invisíveis (largura zero, tags Unicode, controles bidi, seletores de
+variação, caracteres de controle e de formato) são removidos.
 Isso reduz, mas não elimina, o risco de prompt injection: texto escondido por CSS externo, posicionado fora da tela ou
 na cor do fundo passa, e instrução em texto visível também. Já o
 `browser_network_request` devolve o corpo da resposta cru, por exemplo o JSON de uma API, e deve ser tratado como
@@ -261,7 +263,14 @@ URL final. Se uma checagem falhar, nenhuma imagem é devolvida. A imagem não pa
 por CSS não aparece, mas texto visível na imagem chega ao modelo como qualquer conteúdo da página. Acima de 2 MB,
 a imagem é recusada (`RSP-M008`).
 
-As ferramentas de texto (`make_request`, `session_make_request`, `browser_fetch`) recusam corpo binário com
+`browser_extract` devolve a árvore de acessibilidade da página (papéis, nomes e textos, com refs `[ref=eN]` do
+próprio Playwright, sem script injetado) ou os formatos do `browser_fetch`. As refs só valem dentro do snapshot: não
+há ferramenta que clique ou preencha por ref. O snapshot não tem o que está oculto por `display:none`, `hidden` ou
+`aria-hidden`, mas traz o que o Markdown não traz: nomes acessíveis (`aria-label`, `alt`, `title`), destino de links
+e o conteúdo de iframes. Texto escondido por CSS (fora da tela, transparente) também passa. Trate tudo como dado.
+A busca (`search`) é texto literal, sem diferenciar caixa: regex escolhida pelo modelo poderia travar o servidor.
+
+As ferramentas de texto (`make_request`, `session_make_request`, `browser_fetch`, `browser_extract`) recusam corpo binário com
 `RSP-M009` em vez de devolver lixo: o MCP não baixa arquivo. Para isso, use a biblioteca.
 
 ### Painel local (`raspador ui`)
@@ -307,7 +316,7 @@ rede privada, a menos que seja iniciado com `--allow-private`. Opções: `--port
 | RSP-B001 / B002 | o Chromium não abriu, ou a página não carregou |
 | RSP-B003 | navegador numa configuração em que a guarda de rede não vale: `cdp_url` fora do loopback, ou proxy `socks4`/`socks4a` |
 | RSP-F001 … F004 | crawldir inseguro ou em uso, falha ao gravar, arquivo de estado do navegador ausente |
-| RSP-M001 … M009 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot sem elemento, screenshot acima de 2 MB, corpo binário (PDF, imagem) pedido como texto |
+| RSP-M001 … M009 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot ou do extract sem elemento, screenshot acima de 2 MB, corpo binário (PDF, imagem) pedido como texto |
 | RSP-H\<status\> | o servidor respondeu HTTP 4xx/5xx |
 
 ## Limites conhecidos

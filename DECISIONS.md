@@ -521,3 +521,30 @@
   `_guarded` do MCP), dica de redirect sem `--allow-private`, credencial redigida nos três canais, o JSON de política
   da CLI e uma checagem de que as três frentes chamam `erros.descrever`.
 
+## 2026-12-05: MCP `browser_extract`
+
+- O que mudou: ferramenta nova que abre a URL no navegador da sessão e devolve o snapshot de acessibilidade
+  (padrão) ou Markdown, HTML ou texto, com busca opcional. Mesmo caminho do `browser_fetch` e do
+  `browser_screenshot`: robots.txt, guarda de endereço interno, status HTTP, recusa de binário.
+- O snapshot vem de `Locator.aria_snapshot(mode="ai")` do Playwright 1.64, que já gera as refs `[ref=eN]`. Nada de
+  script nosso na página, e o modelo não escolhe código para rodar. O snapshot não passa pelo sanitizador de DOM:
+  traz nomes acessíveis (`aria-label`, `alt`, `title`), destino de link e iframes, que o Markdown não traz. O README
+  diz isso; o cabeçalho "dado, não instrução" é a defesa que resta para esse texto.
+- `strip_invisible` (em `_render`) vale para o snapshot e para toda saída sanitizada do MCP. A revisão independente
+  mostrou que o filtro anterior deixava passar seletores de variação (usados para contrabandear texto), operadores
+  invisíveis, preenchimentos Hangul, braille vazio e caracteres de controle. Agora sai tudo que é categoria Cf ou Cc
+  (menos quebra de linha e tabulação), mais uma lista explícita. Custo: emoji perde o seletor de variação e o ZWJ,
+  e aparece na forma simples.
+- Ajustes da mesma revisão: o seletor do snapshot usa `css=` (o motor que o `check_selector` validou); status HTTP
+  de erro tem precedência sobre "seletor sem elemento"; a busca quebra só em `\n` e conta linhas, não ocorrências.
+- As refs não servem para nada fora do snapshot: cada chamada abre e fecha a página, e não há `browser_actions`
+  (que depende do seu sim). A linha da matriz fica `partial` com esse motivo, em vez de marcar `yes` por um recurso
+  inerte.
+- Busca literal, sem regex. O `re` do Python não pode ser interrompido, e um padrão escolhido pelo modelo (ou
+  plantado numa página lida antes) com backtracking catastrófico travaria o servidor MCP do usuário. Regex num
+  subprocesso morto por timeout resolveria, mas abriria um segundo `subprocess` no projeto, o que o SECURITY hoje
+  diz que não existe. Fica fora até haver pedido.
+- Limites que o modelo não desliga: termo de 1 a 200 caracteres, até 5 linhas de contexto, `max_chars` e timeout
+  com as faixas das outras ferramentas.
+- Testes: `tests/test_mcp_extract.py`, com página falsa e `Response` real do upstream. Sem Chromium real.
+
