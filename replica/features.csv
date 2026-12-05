@@ -52,7 +52,7 @@ CrawlSpider com Rules e LinkExtractor (S08),templates,should,yes,yes,"[M3] expos
 "SitemapSpider (sitemap index, robots.txt, alternates)",templates,should,yes,yes,[M3] exposto pela camada; | M3: sitemap lido e robots respeitado; testado
 XMLFeedSpider e CSVFeedSpider,templates,could,yes,yes,[M4] exposto pela camada; | M4: herança; itertag testado
 ContentSpider: site inteiro para corpus Markdown,templates,should,yes,yes,[M3] exposto pela camada; fluxo F12; upstream não filtra PII | M3: Markdown por página e arquivos em output_dir; testado; não filtra PII
-"ShopifySpider (produtos públicos, um item por variante)",templates,could,yes,partial,[M4] exposto pela camada; lê o JSON público da loja; respeitar os ToS da loja | M4: herança; robots da loja testado; extração de produtos sem teste próprio
+"ShopifySpider (produtos públicos, um item por variante)",templates,could,yes,yes,"[M4] exposto pela camada; lê o JSON público da loja; respeitar os ToS da loja | M4: herança; robots da loja testado | extração ponta a ponta testada (paginação, coleção vazia, variante sem repetir); tests/test_m4_templates.py"
 ItemList.to_json/jsonl/csv/xml (S09),output,must,yes,yes,[M1] exposto pela camada; | M1: to_json testado com releitura
 "CrawlStats (status por código, bytes por domínio, concluído ou pausado)",output,must,yes,yes,"[M1] exposto pela camada; | M1: herdado do upstream; sem teste próprio | M2: status por código, requests e bytes por domínio testados"
 scrapling install (navegadores e dependências de sistema) (S10),cli,must,yes,yes,[M2] exposto pela camada; raspador install = só playwright install chromium; nunca scrapling install | M2: raspador install = só playwright install chromium; testado que não chama scrapling

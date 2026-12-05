@@ -71,6 +71,80 @@ def test_shopify_respeita_robots_da_loja(site, tmp_path):
     assert not any("/collections" in u for u in fake.urls())
 
 
+def test_shopify_extrai_um_item_por_variante_sem_repetir(site, tmp_path):
+    """Caminho completo do JSON público: coleções paginadas, coleção vazia pulada, variante repetida em outra
+    coleção não sai duas vezes, preço antigo zero vira vazio e HTML da descrição vira texto."""
+    import json
+
+    j = {"content-type": "application/json"}
+    base = "https://loja.ex.com"
+    produto = {
+        "title": "Café",
+        "handle": "cafe",
+        "vendor": "Torra Boa",
+        "body_html": "<p>Grão <b>arábica</b></p>",
+        "images": [{"src": "https://cdn.ex.com/cafe.jpg"}],
+        "variants": [
+            {"id": 1, "title": "250 g", "price": "32.90", "sku": "C250", "available": True, "compare_at_price": "0.00"},
+            {"id": 2, "title": "1 kg", "price": "99.00", "available": False, "compare_at_price": "120.00"},
+        ],
+    }
+    caneca = {
+        "title": "Caneca",
+        "handle": "caneca",
+        "vendor": "Barro",
+        "images": [],
+        "variants": [
+            {"id": 3, "title": "Default Title", "price": "45.00", "available": True},
+        ],
+    }
+    colecoes = {
+        "collections": [
+            {"handle": "graos-especiais", "products_count": 1},
+            {"handle": "vazia", "products_count": 0},
+            {"handle": "promo", "products_count": 2},
+        ]
+    }
+    fake = site(
+        {
+            f"{base}/robots.txt": ROBOTS_OK,
+            f"{base}/collections.json?page=1&limit=250": (200, json.dumps(colecoes), j),
+            f"{base}/collections.json?page=2&limit=250": (200, '{"collections": []}', j),
+            f"{base}/collections/graos-especiais/products.json?page=1&limit=250": (
+                200,
+                json.dumps({"products": [produto]}),
+                j,
+            ),
+            f"{base}/collections/graos-especiais/products.json?page=2&limit=250": (200, '{"products": []}', j),
+            f"{base}/collections/promo/products.json?page=1&limit=250": (
+                200,
+                json.dumps({"products": [produto, caneca]}),
+                j,
+            ),
+            f"{base}/collections/promo/products.json?page=2&limit=250": (200, '{"products": []}', j),
+        }
+    )
+
+    class Loja(ShopifySpider):
+        name = "loja"
+        target_website = "loja.ex.com"
+        audit_path = tmp_path / "a.jsonl"
+        vars().update(TESTE)
+
+    itens = sorted(Loja().start().items, key=lambda i: i["identifier"])
+    assert [i["identifier"] for i in itens] == [1, 2, 3]  # variante 1 e 2 vêm uma vez, apesar de duas coleções
+    v250, v1kg, caneca_item = itens
+    assert v250["name"] == "Café - 250 g" and v250["price"] == "32.90" and v250["sku"] == "C250"
+    assert v250["old_price"] == "" and v250["stock"] is None  # disponível: estoque desconhecido, não zero
+    assert v250["description"] == "Grão arábica" and v250["brand"] == "Torra Boa"
+    assert v250["image_url"] == "https://cdn.ex.com/cafe.jpg"
+    assert v1kg["old_price"] == "120.00" and v1kg["stock"] == 0
+    assert caneca_item["name"] == "Caneca" and caneca_item["image_url"] == "" and caneca_item["category"] == "Promo"
+    assert caneca_item["url"] == f"{base}/collections/promo/products/caneca"
+    assert not any("/collections/vazia/" in u for u in fake.urls())
+    assert all(u.startswith(base) for u in fake.urls())  # nada fora da loja
+
+
 class _HeadersFalsos(dict):
     def getlist(self, nome):
         return [b"s=1; Path=/"] if nome == b"Set-Cookie" else []
