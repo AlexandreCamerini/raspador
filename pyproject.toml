@@ -21,6 +21,10 @@ dependencies = [
 browser = ["playwright>=1.64,<1.65"]
 # Servidor MCP próprio (subconjunto sem evasão). O MCP do upstream expõe solver de Cloudflare e stealth.
 mcp = ["mcp>=2.3,<3", "playwright>=1.64,<1.65"]
+# Loop de eventos mais rápido para `Spider.start(use_uvloop=True)`; sem ele o start avisa o que instalar.
+uvloop = ["uvloop>=0.21; sys_platform != 'win32'", "winloop>=0.1; sys_platform == 'win32'"]
+# `raspador shell` (IPython com os atalhos do raspador)
+shell = ["ipython>=8.18"]
 
 [project.urls]
 Homepage = "https://semente.dev"

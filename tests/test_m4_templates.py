@@ -145,29 +145,24 @@ def test_shopify_extrai_um_item_por_variante_sem_repetir(site, tmp_path):
     assert all(u.startswith(base) for u in fake.urls())  # nada fora da loja
 
 
-class _HeadersFalsos(dict):
-    def getlist(self, nome):
-        return [b"s=1; Path=/"] if nome == b"Set-Cookie" else []
+def _resposta_scrapy():
+    from scrapy.http import HtmlResponse
 
-    def to_unicode_dict(self):
-        return {"content-type": "text/html"}
-
-
-class _RespostaScrapyFalsa:
-    url = "https://loja.exemplo.com/cafe"
-    body = b'<span id="preco">R$ 32,90</span>'
-    status = 200
-    encoding = "utf-8"
-    request = None
-    headers = _HeadersFalsos()
+    return HtmlResponse(
+        "https://loja.exemplo.com/cafe",
+        body=b'<span id="preco">R$ 32,90</span>',
+        encoding="utf-8",
+        headers={"Content-Type": "text/html", "Set-Cookie": "s=1; Path=/"},
+    )
 
 
 def test_integracao_scrapy_converte_e_usa_storage_do_raspador():
+    # o decorador do upstream reconhece a resposta por isinstance: sem o Scrapy de verdade o teste não diz nada
     pytest.importorskip("scrapy", reason="a integração do upstream exige Scrapy instalado (extra pesado, could)")
     from raspador.adaptive import RaspadorStorage
     from raspador.integrations.scrapy import convert_response, scrapling_response
 
-    r = convert_response(_RespostaScrapyFalsa(), adaptive=True)
+    r = convert_response(_resposta_scrapy(), adaptive=True)
     assert r.css("#preco::text").get() == "R$ 32,90"
     assert isinstance(r._storage, RaspadorStorage.__wrapped__)
 
@@ -176,4 +171,13 @@ def test_integracao_scrapy_converte_e_usa_storage_do_raspador():
         def parse(self, response):
             yield {"preco": response.css("#preco::text").get()}
 
-    assert list(Spider().parse(_RespostaScrapyFalsa())) == [{"preco": "R$ 32,90"}]
+        @scrapling_response(adaptive=True)
+        async def parse_async(self, response):
+            return response.css("#preco::text").get(), type(response._storage)
+
+    assert list(Spider().parse(_resposta_scrapy())) == [{"preco": "R$ 32,90"}]
+
+    import asyncio
+
+    # forma parametrizada e callback coroutine: storage adaptativo continua o do raspador
+    assert asyncio.run(Spider().parse_async(_resposta_scrapy())) == ("R$ 32,90", RaspadorStorage.__wrapped__)

@@ -38,6 +38,9 @@ raspador install                            # baixa o Chromium; só é necessár
 ```
 
 Para usar só a CLI, isolada do resto do sistema: `uv tool install "raspador-compliant[mcp]"` (ou `pipx install`).
+Sem Python na máquina, há uma imagem com o Chromium já instalado, publicada a cada versão a partir da próxima:
+`docker run --rm ghcr.io/alexandrecamerini/raspador ler https://quotes.toscrape.com/` (para o MCP em stdio,
+`docker run --rm -i ghcr.io/alexandrecamerini/raspador mcp`).
 
 > Não instale `raspador-compliant` no mesmo ambiente que o pacote `raspador` do PyPI (outro projeto, parado desde
 > 2013): os dois criam o módulo `raspador` e um sobrescreve o outro.
@@ -47,6 +50,8 @@ Para usar só a CLI, isolada do resto do sistema: `uv tool install "raspador-com
 | (nenhum) | HTTP, parser, spiders, CLI e navegador. O Playwright já vem com o `scrapling[fetchers]`, que também instala o patchright e os comandos `scrapling` e `scrapling-mcp` (com stealth). O raspador importa o patchright só por tipos e nunca navega com ele; não configure o `scrapling-mcp` no lugar do `raspador mcp` |
 | `browser` | fixa o Playwright na série 1.64, a mesma revisão de Chromium do upstream |
 | `mcp` | SDK do MCP para o `raspador mcp`, com o mesmo pin do Playwright |
+| `shell` | IPython para o `raspador shell` |
+| `uvloop` | loop de eventos mais rápido para `Spider.start(use_uvloop=True)` (winloop no Windows) |
 
 Para usar como biblioteca num projeto: `uv add raspador-compliant`. Para trabalhar no código, veja
 [Desenvolvimento](#desenvolvimento).
@@ -273,6 +278,26 @@ A busca (`search`) é texto literal, sem diferenciar caixa: regex escolhida pelo
 As ferramentas de texto (`make_request`, `session_make_request`, `browser_fetch`, `browser_extract`) recusam corpo binário com
 `RSP-M009` em vez de devolver lixo: o MCP não baixa arquivo. Para isso, use a biblioteca.
 
+Para um cliente que não abre processo local (outra máquina, contêiner), há o transporte HTTP streamable:
+
+```bash
+export RASPADOR_MCP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+raspador mcp --transport http --port 8000      # http://127.0.0.1:8000/mcp
+claude mcp add --transport http raspador http://127.0.0.1:8000/mcp --header "Authorization: Bearer $RASPADOR_MCP_TOKEN"
+```
+
+Toda requisição precisa de `Authorization: Bearer <token>` (sem ele, 401 antes de qualquer ferramenta). O token vem
+de `RASPADOR_MCP_TOKEN` (no mínimo 32 caracteres variados, sem espaço), nunca de argumento de linha de comando. Sem a
+variável, um token aleatório é gerado e mostrado uma vez, mas só no loopback e com a saída num terminal: num
+contêiner ou em CI a saída vai para log, e aí a variável é obrigatória. O servidor escuta em `127.0.0.1` e confere o header `Host` contra DNS
+rebinding. Outro endereço (`--host 0.0.0.0`, por exemplo num contêiner) exige `--allowed-host` com o host:porta que
+os clientes usam; não há TLS, então ponha um proxy reverso com HTTPS na frente. Quem tem o token enxerga e fecha
+todas as sessões abertas no servidor.
+
+Para agentes que usam Agent Skills, [skills/raspador/SKILL.md](skills/raspador/SKILL.md) descreve as ferramentas,
+os comandos e o que fazer com cada código de erro (copie a pasta para `~/.claude/skills/` ou para `.claude/skills/`
+do projeto).
+
 ### Painel local (`raspador ui`)
 
 Para testar sem escrever código, há um painel no navegador:
@@ -294,6 +319,19 @@ O comando abre o navegador num endereço como `http://127.0.0.1:53841/#token=...
 O painel escuta só em `127.0.0.1` e exige o token do endereço em cada chamada. Ele só faz GET e recusa `localhost` e
 rede privada, a menos que seja iniciado com `--allow-private`. Opções: `--port` (padrão: uma livre) e
 `--no-browser` (só mostra o endereço). Ctrl-C encerra.
+
+### Shell (`raspador shell`)
+
+IPython com o raspador carregado (extra `shell`): `get`, `post`, `put`, `delete` e `fetch` (Chromium) guardam a
+resposta em `page`; `view()` abre a última página no navegador do sistema, gravada num arquivo temporário privado
+com uma CSP que não deixa script rodar nem nada ser buscado na rede. O que a CSP não cobre sai do HTML antes:
+`meta http-equiv` (refresh para outro site), `base` e `link` de prefetch/preconnect. O arquivo fica no diretório
+temporário do sistema depois que o shell fecha.
+
+`uncurl(cmd)` lê um comando do "Copy as cURL" do DevTools e `curl2fetcher(cmd)` o executa pelo raspador. O comando
+copiado sempre traz headers que a política recusa (`sec-ch-ua*`, `sec-fetch-*`, User-Agent de navegador, Referer de
+outro site): eles saem do pedido, ficam listados em `dropped` e são avisados no log, em vez de o pedido inteiro ser
+recusado. Cookies e os demais headers seguem; o robots.txt continua valendo.
 
 ## Códigos de erro
 
@@ -346,8 +384,8 @@ rede privada, a menos que seja iniciado com `--allow-private`. Opções: `--port
   pickle executa código ao ser lido.
 - Com ProxyPool, um token na query string (`params={"access_token": ...}`) não é detectável e sai pelo proxy.
 - Um robots.txt com 4xx que não seja 401/403, inclusive 429, é tratado como ausente (tudo permitido), como no Scrapy.
-- A integração com Scrapy (`raspador.integrations.scrapy`) não é testada no CI, porque o Scrapy não está nas
-  dependências.
+- A integração com Scrapy (`raspador.integrations.scrapy`) é testada num passo próprio do CI, com o Scrapy
+  instalado só ali: ele não está nas dependências.
 - A paridade de funcionalidades com o Scrapling e o que ficou de fora de propósito estão em
   [replica/parity.md](replica/parity.md).
 

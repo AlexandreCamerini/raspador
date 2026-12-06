@@ -414,7 +414,7 @@ def build_server(contact: str | None = None, allow_private: bool = False, allow_
         return json.dumps(
             [
                 {
-                    "id": r.meta.get("request_id"),
+                    "id": r.meta.get("network_id"),  # a chave que o NetworkRecorder grava
                     "url": r.url,
                     "method": r.method,
                     "status": r.status,

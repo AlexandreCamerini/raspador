@@ -77,6 +77,17 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
 - **Mensagem de erro sem credencial.** CLI, MCP e painel traduzem erro pelo mesmo módulo (`raspador.erros`), que
   passa mensagem e detalhe por `redact`. Até 2026-12-05 só a CLI redigia: MCP e painel devolviam `usuário:senha@` da
   URL em erro de robots, redirect e HTTP.
+- **MCP em HTTP (`raspador mcp --transport http`).**
+  - Token bearer obrigatório em toda requisição, comparado em tempo constante; sem ele, 401 antes do MCP. Vem de
+    `RASPADOR_MCP_TOKEN` (mínimo de 32 caracteres variados), nunca de argumento da linha de comando, que aparece no
+    `ps`. Token gerado na hora só no loopback e com stderr num terminal; com stderr em log (contêiner, CI) ou fora
+    do loopback, a variável é obrigatória. Só requisições HTTP e o lifespan passam pelo portão; websocket não
+    chega ao app.
+  - Escuta em `127.0.0.1` por padrão, com o `Host` conferido contra DNS rebinding. Outro endereço só com
+    `--allowed-host` explícito. Sem header CORS.
+- **`view()` do shell.** O HTML da página vai para um arquivo temporário 0600 com CSP `default-src 'none'` e
+  `x-dns-prefetch-control: off`. Antes, saem `meta http-equiv` (um refresh navegaria para fora da CSP), `base` e
+  `link` de prefetch/preconnect: o navegador do sistema abre sem rodar script da página nem buscar nada na rede.
 - **Sem execução de código arbitrário** no raspador: não há `eval`, `exec`, `pickle` próprio nem `shell=True`. O
   único `subprocess` é o `raspador install`, com lista de argumentos.
 - **Diretórios e arquivos.** O `crawldir` novo nasce com permissão 0700 e tem lock exclusivo. Um `crawldir` de outro
@@ -163,6 +174,12 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
 - **robots.txt nos saltos de redirect do navegador.** Em HTTPS, o proxy de saída só vê `host:porta`, então o
   robots.txt de um salto intermediário não é consultado; a rede interna é barrada em todo salto, e a URL final
   passa pelo robots.
+- **MCP em HTTP sem TLS e com sessões compartilhadas.** O servidor fala HTTP puro: fora do loopback, o token
+  trafega em claro sem um proxy reverso com HTTPS na frente. Quem tem o token vê, usa e fecha todas as sessões
+  abertas no servidor; não há separação entre clientes.
+- **Arquivos do `view()`** ficam no diretório temporário do sistema depois que o shell fecha, com o HTML raspado.
+- **Imagem Docker** roda como usuário sem root (uid 10001), com o Chromium do Playwright sem sandbox do próprio
+  Chromium (padrão do Playwright em contêiner); o isolamento é o do contêiner.
 - **robots.txt com 4xx** que não seja 401/403, inclusive 429, é tratado como ausente (tudo permitido), como no
   Scrapy.
 - **Token do painel no terminal e no histórico.** O `raspador ui` imprime o endereço com o token no terminal, e o

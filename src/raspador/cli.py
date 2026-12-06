@@ -361,16 +361,79 @@ def fetch_cmd(
 @click.option(
     "--allow-write", is_flag=True, help="Permite POST, PUT e DELETE pedidos pelo modelo (por padrão, só GET)."
 )
-def mcp_cmd(contact: str | None, allow_private: bool, allow_write: bool) -> None:
-    """Servidor MCP do raspador em stdio, para Claude Code, Claude Desktop e outros clientes MCP.
+@click.option(
+    "--transport",
+    type=click.Choice(["stdio", "http"]),
+    default="stdio",
+    show_default=True,
+    help="http: streamable HTTP em /mcp, com token bearer de RASPADOR_MCP_TOKEN (ou gerado na hora).",
+)
+@click.option("--host", default="127.0.0.1", show_default=True, help="Endereço do transporte http.")
+@click.option(
+    "--port", default=8000, show_default=True, type=click.IntRange(1, 65535), help="Porta do transporte http."
+)
+@click.option(
+    "--allowed-host",
+    multiple=True,
+    help="Host:porta aceito no header Host (obrigatório fora do loopback, ex.: mcp.exemplo.com:8000).",
+)
+def mcp_cmd(
+    contact: str | None,
+    allow_private: bool,
+    allow_write: bool,
+    transport: str,
+    host: str,
+    port: int,
+    allowed_host: tuple[str, ...],
+) -> None:
+    """Servidor MCP do raspador, para Claude Code, Claude Desktop e outros clientes MCP.
 
     Ferramentas sem evasão: requisições HTTP, navegador, histórico de rede e sessões.
-    Requer raspador[mcp].
+    Por padrão em stdio; --transport http abre /mcp com token obrigatório. Requer raspador[mcp].
     """
     from raspador.mcp_server import build_server
 
     logging.getLogger("scrapling").setLevel(logging.WARNING)
-    build_server(contact=contact, allow_private=allow_private, allow_write=allow_write).run("stdio")
+    server = build_server(contact=contact, allow_private=allow_private, allow_write=allow_write)
+    if transport == "stdio":
+        server.run("stdio")
+        return
+    from raspador import mcp_http
+
+    host = mcp_http.normalize_host(host)
+    try:
+        token, gerado = mcp_http.resolve_token()
+        if gerado and not (mcp_http.is_loopback(host) and mcp_http.stderr_is_tty()):
+            # fora do loopback, ou com stderr indo para log (contêiner, CI), o token não pode nascer na saída
+            raise ValueError(f"defina {mcp_http.TOKEN_ENV}: fora do loopback ou sem terminal o token não é gerado")
+        app = mcp_http.build_http_app(server, token, host, port, allowed_host)
+    except ValueError as e:
+        click.echo(str(e), err=True)
+        sys.exit(_ui.EXIT_USAGE)
+    click.echo(f"MCP do raspador em http://{host}:{port}/mcp (token bearer obrigatório).", err=True)
+    if gerado:
+        click.echo(f"Token desta execução (defina {mcp_http.TOKEN_ENV} para fixar): {token}", err=True)
+    if not mcp_http.is_loopback(host):
+        click.echo(f"Aviso: escutando em {host}, fora do loopback; use TLS na frente (proxy reverso).", err=True)
+    mcp_http.serve(app, host, port)
+
+
+@main.command(name="shell")
+@click.option("--contact", help="E-mail ou URL que vai no User-Agent das requisições do shell.")
+def shell_cmd(contact: str | None) -> None:
+    """Shell IPython com get/post/fetch do raspador, uncurl/curl2fetcher (curl do DevTools) e view(page).
+
+    Requer raspador[shell].
+    """
+    from raspador import shell
+
+    try:
+        shell.start(contact=contact)
+    except ModuleNotFoundError as e:
+        if e.name != "IPython":
+            raise
+        click.echo(str(e), err=True)
+        sys.exit(_ui.EXIT_USAGE)
 
 
 @main.command(name="ui")

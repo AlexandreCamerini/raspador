@@ -546,5 +546,70 @@
   diz que não existe. Fica fora até haver pedido.
 - Limites que o modelo não desliga: termo de 1 a 200 caracteres, até 5 linhas de contexto, `max_chars` e timeout
   com as faixas das outras ferramentas.
-- Testes: `tests/test_mcp_extract.py`, com página falsa e `Response` real do upstream. Sem Chromium real.
+- Testes: `tests/test_mcp_extract.py`, com página falsa e `Response` real do upstream; o formato real veio depois, em `tests/test_mcp_chromium.py`.
 
+
+## 2026-12-05: Zerar o backlog da matriz
+
+O que restava aberto em `replica/features.csv` foi resolvido de três jeitos, registrados separadamente para o score
+não misturar entrega com reclassificação (95.1 só com entregas; 97.7 com as linhas tiradas por política).
+
+Entregue, com teste:
+
+- Flake do download no CI (`test_chromium_real_imagem_e_anexo`): o `goto` levanta "Download is starting" com o
+  evento `download` já emitido e o handler ainda na fila do dispatcher do Playwright; o `wait_for_event` registrado
+  depois perdia o evento e esperava 30 s. Agora a espera bombeia a fila com `wait_for_timeout` até a lista encher
+  (`_wait_download`), com o mesmo teto. Teste de regressão com página falsa que só entrega o evento na espera.
+- `browser_network_requests` devolvia `"id": null` sempre: lia `meta["request_id"]`, e o `NetworkRecorder` grava
+  `network_id`. A matriz dizia que isso estava corrigido; não estava. Teste sem navegador e teste com Chromium real.
+- Testes MCP com Chromium real (`tests/test_mcp_chromium.py`): formato verdadeiro do `aria_snapshot` no
+  `browser_extract` e histórico de rede ponta a ponta. Pulam no sandbox; o CI falha se pularem.
+- uvloop: o `start(use_uvloop=True)` já repassava; sem o pacote o anyio estourava `ModuleNotFoundError` no meio do
+  start. Extra `[uvloop]` e erro antes de abrir sessão, dizendo o que instalar.
+- `scrapling_response`: o teste usava uma resposta falsa que o `isinstance` do upstream rejeita, então nunca teria
+  passado; reescrito com `HtmlResponse` real. Passo de CI com `--extra uvloop --extra shell --with scrapy` que falha
+  se algum desses testes pular.
+- `raspador shell` (extra `[shell]`): IPython com `get/post/put/delete/fetch` do raspador, `uncurl`/`curl2fetcher` e
+  `view`. Os headers do "Copy as cURL" que a política recusa saem e são listados, em vez de recusar o pedido: o
+  DevTools sempre manda `sec-ch-ua*`, e recusar tornaria o atalho inútil; a identidade continua a do raspador. Sem
+  `-c`: executar código do argumento exigiria `exec`, e o SECURITY diz que não há. `view` grava 0600 com CSP
+  `default-src 'none'`.
+- MCP em HTTP streamable com token (`raspador mcp --transport http`). Token bearer próprio (middleware ASGI,
+  comparação em tempo constante) em vez do OAuth do SDK, que exige um servidor de autorização. Token só por variável
+  de ambiente; fora do loopback exige `--allowed-host` (sem lista, o SDK não confere Host fora do loopback). Testes
+  com o app ASGI em memória e o cliente MCP oficial, sem abrir porta.
+- Agent Skill em `skills/raspador/SKILL.md`, com teste que confere ferramentas, códigos e ritmo contra o código.
+- Imagem Docker: lock exato, extra `mcp`, só o Chromium do Playwright (nada de `scrapling install`), usuário sem
+  root. CI builda e testa a cada PR; o `publicar.yml` empurra para o GHCR só em tag `v*`, depois da checagem de
+  versão. Não foi buildada localmente (sem Docker no sandbox): a verificação é o job `imagem` do CI.
+
+Fora por política ou segurança (`skip`):
+
+- HTTP/3: `http3`/`http_version` estão em `_EVASION_KWARGS` desde o M1; no curl_cffi o HTTP/3 anda com o
+  impersonate. Reabrir é decisão do dono do projeto, não desta rodada.
+- DNS-over-HTTPS: o proxy de saída do navegador resolve uma vez e conecta ao IP checado; DoH no Chromium resolveria
+  fora dessa guarda. Com proxy http(s)/socks5h o DNS já é do proxy, então o vazamento que o DoH evita não existe.
+- `browser_evaluate`: proibido pela política do projeto.
+- `browser_observe` (linha nova, separada do screenshot): o upstream o descreve para desafios temporizados e
+  CAPTCHAs, e ele pede página viva entre chamadas.
+
+Revisão independente (antes do commit), corrigido com teste:
+
+- `view()`: a CSP não cobre navegação de topo; um `meta refresh` da página levaria o navegador do sistema a outro
+  site (beacon com o IP de quem abriu). Agora `meta http-equiv`, `base` e `link` de prefetch/preconnect saem do HTML
+  (lxml) e entra `x-dns-prefetch-control: off`.
+- Publicação da imagem: dependia só do `build`, então sairia sem o gate de aprovação do environment `pypi` e mesmo
+  com o PyPI falhando. Agora `needs: [build, pypi]`; `:latest` só em versão final; bases fixadas por digest.
+- Timeout de espera do download levantava o `TimeoutError` nativo (subclasse de `OSError`), e `erros` o traduzia
+  como falha de rede. Agora é o `TimeoutError` do Playwright (RSP-B002), com prazo por relógio monotônico e
+  `timeout=0` sem limite.
+- MCP em HTTP: token gerado não sai mais em stderr que não é terminal (log de contêiner/CI) nem fora do loopback;
+  esquema `Bearer` sem diferenciar caixa; token só com espaço ou pouca variedade recusado; `[::1]` normalizado e o
+  próprio host:porta no allowlist; websocket barrado no portão.
+- `uncurl` com `-X DELETE -d` levava o corpo embora em silêncio; agora segue no DELETE.
+
+Esperando decisão: `browser_actions` em lote e save/load de estado pelo MCP (a regra é perguntar antes). Na sessão
+autônoma em que este lote foi feito, a pergunta foi bloqueada; ficaram em aberto (nem implementadas nem marcadas
+`skip`), porque fechar por política também é decisão do dono. O
+`browser_extract` segue `partial` até lá, porque as refs não têm uso sem ações. O ProxyRotator segue `partial` porque
+rotação por request é proibida (P006).
