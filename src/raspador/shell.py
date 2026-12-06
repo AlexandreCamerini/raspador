@@ -132,7 +132,8 @@ def _sem_rede(html: str) -> str:
         if el.tag == "link" and not _LINK_DE_REDE & set((el.get("rel") or "").lower().split()):
             continue
         el.drop_tree()
-    return lxml_html.tostring(doc, encoding="unicode")
+    out = lxml_html.tostring(doc, encoding="unicode")
+    return out if isinstance(out, str) else bytes(out).decode("utf-8")  # str com encoding="unicode"; stubs dizem mais
 
 
 def view(page: Any, opener: Callable[[str], Any] = webbrowser.open) -> Path:
