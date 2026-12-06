@@ -53,7 +53,8 @@ def pagina(site):
 async def test_so_ferramentas_sem_evasao(server):
     nomes = {t.name for t in await server.list_tools()}
     assert nomes == set(TOOL_NAMES)
-    proibidas = {"solve_cloudflare", "browser_evaluate", "browser_actions"}
+    # browser_actions saiu da lista por decisão do dono em 2026-12-06 (com guardas: DECISIONS)
+    proibidas = {"solve_cloudflare", "browser_evaluate", "browser_observe"}
     assert not nomes & proibidas
     assert not any("stealth" in n or "captcha" in n for n in nomes)
 

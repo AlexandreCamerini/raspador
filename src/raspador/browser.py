@@ -29,7 +29,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -39,6 +39,7 @@ from scrapling.engines.toolbelt.custom import Response
 
 from raspador import http as http_mod
 from raspador import robots
+from raspador._redact import redact
 from raspador.adaptive import storage_class
 from raspador.egress import UPSTREAM_SCHEMES, EgressProxy
 from raspador.http import (
@@ -404,6 +405,60 @@ def _main_navigation(page: Any, response: Any) -> bool:
         return False
 
 
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+class ActionScope:
+    """O que a guarda de `action_scope` barrou durante uma chamada."""
+
+    def __init__(self, block_writes: bool) -> None:
+        self.block_writes = block_writes
+        self.blocked_writes: list[str] = []  # amostra "MÉTODO url", URL sem credencial
+        self.blocked_count = 0
+        self.blocked_ws = 0
+        self.denied: robots.RobotsDenied | None = None
+
+
+MAX_BLOCKED_SAMPLE = 20
+
+
+def _navigation(request: Any) -> bool:
+    try:
+        return bool(request.is_navigation_request())
+    except Exception:
+        return False
+
+
+def _top_navigation(request: Any) -> bool:
+    """Navegação do frame principal. Sem frame disponível (primeira navegação de um popup, que ainda não tem
+    frame), conta como principal: a guarda falha fechada."""
+    if not _navigation(request):
+        return False
+    try:
+        return request.frame.parent_frame is None
+    except Exception:
+        return True
+
+
+async def _apply(route: Any, decision: str) -> None:
+    if decision == "abort":
+        await route.abort()
+    elif decision == "no_content":
+        await route.fulfill(status=204, body="")
+    else:
+        await route.fallback()
+
+
+def _last_navigation(nav: Any, navs: list[Any] | None, page_url: str) -> Any:
+    """Resposta que vale para status e headers: a última navegação do frame principal cuja URL é a da página.
+    Depois de um `page_action` que clicou num link ou enviou formulário, o `goto` já não descreve a página. Resposta
+    que não virou documento (204 da guarda de escrita, download) tem outra URL e fica de fora."""
+    for r in reversed(navs or []):
+        if getattr(r, "url", None) == page_url:
+            return r
+    return nav
+
+
 class _Options:
     def __init__(self, url: str, kwargs: dict[str, Any], defaults: dict[str, Any]) -> None:
         check_browser_kwargs(kwargs, url=url)
@@ -477,11 +532,12 @@ class BrowserSession:
         self._headless = headless
         self._locale = locale
         self._proxy = proxy
-        self._storage_state = _state_path(storage_state) if storage_state else None
+        self._storage_state: str | dict[str, Any] | None = _state_path(storage_state) if storage_state else None
         self._check_robots = check_robots
         self._defaults = defaults
         self._http = HttpSession(contact, proxy=proxy) if proxy else HttpSession(contact)
         self._is_alive = False
+        self._scopes: list[ActionScope] = []  # guardas extras de browser_actions em curso
         self._dns_internal: dict[str, bool] = {}  # host -> resolve para IP interno
         # True: a página pode usar a rede local (intranet). Padrão False; o MCP repassa o --allow-private
         self._allow_private = allow_private
@@ -579,7 +635,50 @@ class BrowserSession:
 
     async def _context_guard_async(self, route: Any) -> None:
         decision = await self._decide_async(route.request.url, route.request.resource_type, self._target, False)
-        await (route.abort() if decision == "abort" else route.fallback())
+        if decision != "abort" and self._scopes:
+            decision = await self._scope_decision(route.request)
+        await _apply(route, decision)
+
+    async def _scope_decision(self, request: Any) -> str:
+        """Durante `action_scope`: escrita (método fora de GET/HEAD/OPTIONS) abortada quando o escopo pede, e
+        navegação de frame principal (clique em link, envio de formulário, popup) conferida no robots.txt antes de
+        sair. Vale para a página e para os popups: roda na guarda do contexto, depois da guarda da página."""
+        scopes = list(self._scopes)
+        if request.method.upper() not in SAFE_METHODS and any(s.block_writes for s in scopes):
+            for s in scopes:
+                if s.block_writes:
+                    s.blocked_count += 1
+                    if len(s.blocked_writes) < MAX_BLOCKED_SAMPLE:
+                        s.blocked_writes.append(f"{request.method.upper()} {redact(request.url)}")
+            # envio de formulário abortado deixaria a página em chrome-error://; 204 mantém a página onde está
+            return "no_content" if _top_navigation(request) else "abort"
+        if self._check_robots and _navigation(request):
+            # iframe também: o snapshot traz o conteúdo dele. Iframe negado só não carrega; frame principal negado
+            # vira RSP-R001 na chamada.
+            try:
+                await robots.shared_cache().check_async(request.url, self._robots_fetch)
+            except robots.RobotsDenied as e:
+                if _top_navigation(request):
+                    for s in scopes:
+                        s.denied = s.denied or e
+                return "abort"
+        return "fallback"
+
+    @contextlib.asynccontextmanager
+    async def action_scope(self, block_writes: bool) -> AsyncIterator[ActionScope]:
+        """Guarda extra enquanto o bloco roda (MCP `browser_actions`): ver `_scope_decision`. Com `block_writes`,
+        WebSocket também fecha: mensagem nele é escrita que o método HTTP não mostra."""
+        scope = ActionScope(block_writes)
+        self._scopes.append(scope)
+        try:
+            yield scope
+        finally:
+            self._scopes.remove(scope)
+
+    async def export_state(self) -> dict[str, Any]:
+        """Estado do contexto (cookies, localStorage, IndexedDB) como dict, sem passar por arquivo."""
+        context: Any = self._context  # o atributo é tipado pela sessão síncrona
+        return await context.storage_state(indexed_db=True)
 
     def _ws_guard(self, ws: Any) -> None:
         if self._decide(ws.url, "websocket", self._target, False) == "abort":
@@ -588,7 +687,10 @@ class BrowserSession:
             ws.connect_to_server()
 
     async def _ws_guard_async(self, ws: Any) -> None:
-        if await self._decide_async(ws.url, "websocket", self._target, False) == "abort":
+        blocking = [s for s in self._scopes if s.block_writes]
+        for s in blocking:
+            s.blocked_ws += 1
+        if blocking or await self._decide_async(ws.url, "websocket", self._target, False) == "abort":
             await ws.close()
         else:
             ws.connect_to_server()
@@ -622,6 +724,7 @@ class BrowserSession:
                 self._browser = self._pw.chromium.launch(**self._launch_kwargs())
             self._context = self._browser.new_context(**self._context_kwargs())
             self._context.route("**/*", self._context_guard)
+            self._context.route_web_socket("**/*", self._ws_guard)  # popups: sem a guarda de WebSocket da página
         except Exception as e:
             self._close_quietly()
             raise BrowserUnavailable(e) from e
@@ -657,12 +760,19 @@ class BrowserSession:
         return p
 
     def load_state(self, path: str | Path) -> None:
-        """Recria o contexto com o estado salvo. Abas abertas são fechadas."""
-        self._storage_state = _state_path(path)
-        self._context.close()
-        self._context = self._browser.new_context(**self._context_kwargs())
-        self._context.route("**/*", self._context_guard)
-        self.network._attach(self._context)
+        """Recria o contexto com o estado salvo. Abas abertas são fechadas. O contexto novo nasce antes de o antigo
+        fechar: estado inválido deixa a sessão como estava."""
+        anterior, self._storage_state = self._storage_state, _state_path(path)
+        try:
+            novo = self._browser.new_context(**self._context_kwargs())
+        except Exception:
+            self._storage_state = anterior
+            raise
+        novo.route("**/*", self._context_guard)
+        novo.route_web_socket("**/*", self._ws_guard)
+        antigo, self._context = self._context, novo
+        self.network._attach(novo)
+        antigo.close()
 
     # -- fetch --------------------------------------------------------------------------------------
     def _robots_fetch(self, robots_url: str):
@@ -707,7 +817,7 @@ class BrowserSession:
                 dl = _wait_download(page, downloads, opts.timeout)
                 response = self._from_download(dl, url, navs[-1] if navs else None, opts)
             else:
-                response = self._from_page(page, nav, url, opts)
+                response = self._from_page(page, nav, url, opts, navs)
         finally:
             # popups abertos pelo fetch (e os abertos por eles) fecham junto: vivos, ficariam sem o alvo fixado.
             # A página primeiro; a lista pode crescer enquanto fecha, e o laço pega os novos.
@@ -723,7 +833,7 @@ class BrowserSession:
         check_size(response, opts.max_bytes)
         return response
 
-    def _from_page(self, page: Any, nav: Any, url: str, opts: _Options) -> Response:
+    def _from_page(self, page: Any, nav: Any, url: str, opts: _Options, navs: list[Any] | None = None) -> Response:
         if opts.network_idle:
             page.wait_for_load_state("networkidle", timeout=opts.timeout)
         if opts.wait_selector:
@@ -732,6 +842,7 @@ class BrowserSession:
             opts.page_action(page)
         if opts.wait_ms:
             page.wait_for_timeout(opts.wait_ms)
+        nav = _last_navigation(nav, navs, page.url)
         final_url = page.url
         if final_url != url:
             check_final_url(url, final_url, self._allow_private)
@@ -808,6 +919,7 @@ class AsyncBrowserSession(BrowserSession):
                 self._browser = await self._pw.chromium.launch(**self._launch_kwargs())
             self._context = await self._browser.new_context(**self._context_kwargs())
             await self._context.route("**/*", self._context_guard_async)
+            await self._context.route_web_socket("**/*", self._ws_guard_async)
         except Exception as e:
             await self._aclose_quietly()
             raise BrowserUnavailable(e) from e
@@ -840,12 +952,21 @@ class AsyncBrowserSession(BrowserSession):
         os.chmod(p, 0o600)
         return p
 
-    async def load_state(self, path: str | Path) -> None:  # type: ignore[override]
-        self._storage_state = _state_path(path)
-        await self._context.close()
-        self._context = await self._browser.new_context(**self._context_kwargs())
-        await self._context.route("**/*", self._context_guard_async)
-        self.network._attach(self._context)
+    async def load_state(self, path: str | Path | dict[str, Any]) -> None:  # type: ignore[override]
+        """Como `BrowserSession.load_state`; aceita também o dict de `export_state` (sem arquivo no meio)."""
+        anterior = self._storage_state
+        self._storage_state = path if isinstance(path, dict) else _state_path(path)
+        try:
+            novo = await self._browser.new_context(**self._context_kwargs())
+        except Exception:
+            self._storage_state = anterior
+            raise
+        await novo.route("**/*", self._context_guard_async)
+        await novo.route_web_socket("**/*", self._ws_guard_async)
+        antigo, self._context = self._context, novo
+        self.network._attach(novo)
+        with contextlib.suppress(Exception):
+            await antigo.close()
 
     async def _robots_fetch(self, robots_url: str):  # type: ignore[override]
         return await self._http_client._client.get(robots_url, follow_redirects="safe")
@@ -868,7 +989,9 @@ class AsyncBrowserSession(BrowserSession):
                 decision = await self._decide_async(
                     route.request.url, route.request.resource_type, target, opts.disable_resources
                 )
-                await (route.abort() if decision == "abort" else route.fallback())
+                if decision != "abort" and self._scopes:  # antes das rotas do page_setup, que podem responder
+                    decision = await self._scope_decision(route.request)
+                await _apply(route, decision)
 
             if opts.extra_headers:
                 await page.set_extra_http_headers(opts.extra_headers)
@@ -889,7 +1012,7 @@ class AsyncBrowserSession(BrowserSession):
                 dl = await _wait_download_async(page, downloads, opts.timeout)
                 response = await self._from_download_async(dl, url, navs[-1] if navs else None, opts)
             else:
-                response = await self._from_page_async(page, nav, url, opts)
+                response = await self._from_page_async(page, nav, url, opts, navs)
         finally:
             if page is not None:
                 with contextlib.suppress(Exception):
@@ -903,7 +1026,9 @@ class AsyncBrowserSession(BrowserSession):
         check_size(response, opts.max_bytes)
         return response
 
-    async def _from_page_async(self, page: Any, nav: Any, url: str, opts: _Options) -> Response:
+    async def _from_page_async(
+        self, page: Any, nav: Any, url: str, opts: _Options, navs: list[Any] | None = None
+    ) -> Response:
         if opts.network_idle:
             await page.wait_for_load_state("networkidle", timeout=opts.timeout)
         if opts.wait_selector:
@@ -912,6 +1037,7 @@ class AsyncBrowserSession(BrowserSession):
             await _maybe_await(opts.page_action(page))
         if opts.wait_ms:
             await page.wait_for_timeout(opts.wait_ms)
+        nav = _last_navigation(nav, navs, page.url)
         final_url = page.url
         if final_url != url:
             await check_final_url_async(url, final_url, self._allow_private)

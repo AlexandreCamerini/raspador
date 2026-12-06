@@ -146,3 +146,202 @@ async def test_id_da_lista_e_o_que_o_request_aceita_sem_chromium(monkeypatch):
         [q] = json.loads(_textos(await c.call_tool("browser_network_requests", {"session_id": sid})))
         corpo = await c.call_tool("browser_network_request", {"session_id": sid, "request_id": q["id"]})
     assert q["id"] == 1 and json.loads(_textos(corpo)) == {"a": 1}
+
+
+# -- browser_actions e estado salvo -------------------------------------------------------------------------
+FORM = """<!doctype html><html lang="pt-BR"><head><title>Pedido</title></head><body><main>
+<h1>Pedido</h1>
+<button onclick="document.getElementById('st').textContent = 'adicionado'">Adicionar</button>
+<p id="st">vazio</p>
+<form method="post" action="/enviar"><label>Nome <input name="nome"></label>
+<label id="rotulo">Senha <input type="password" name="senha"></label>
+<button type="submit">Enviar</button></form>
+<a href="/proibido/x">Área restrita</a>
+<a id="aba" href="/proibido/y" target="_blank">Nova aba</a>
+<a id="noquadro" href="/proibido/z" target="quadro">No quadro</a>
+<iframe name="quadro" src="about:blank"></iframe>
+<p id="ck"></p><script>document.getElementById('ck').textContent = 'cookie:' + document.cookie</script>
+</main></body></html>"""
+
+
+@pytest.fixture
+def pedido(site, monkeypatch):
+    site({"https://ex.com/robots.txt": (200, "User-agent: *\nDisallow: /proibido\n", {})})
+    original = m.AsyncBrowserSession.fetch
+    posts: list[str] = []
+
+    async def servir(route):
+        req = route.request
+        if req.method == "POST":
+            posts.append(req.post_data or "")
+            html = f"<html><body><h1>Recebido</h1><p>{req.post_data}</p></body></html>"
+            await route.fulfill(status=201, body=html, content_type="text/html; charset=utf-8")
+        elif "/proibido" in req.url:
+            await route.fulfill(status=200, body="<html><body>restrito</body></html>", content_type="text/html")
+        else:
+            headers = {"Set-Cookie": "sessao=abc123; Path=/; Secure"} if req.url.endswith("/login") else {}
+            await route.fulfill(status=200, body=FORM, content_type="text/html; charset=utf-8", headers=headers)
+
+    async def setup(page):
+        await page.route("**/*", servir)
+
+    async def fetch(self, url, **kw):
+        return await original(self, url, page_setup=setup, **kw)
+
+    monkeypatch.setattr(m.AsyncBrowserSession, "fetch", fetch)
+    return posts
+
+
+def _ref(snapshot: str, papel: str, nome: str) -> str:
+    achado = re.search(rf'{papel} "{re.escape(nome)}"[^\n]*\[ref=(e\d+)\]', snapshot)
+    assert achado, snapshot
+    return achado.group(1)
+
+
+@chromium
+async def test_actions_ref_do_extract_vale_no_actions(pedido):
+    async with Client(build_server()) as c:
+        sid = await _abrir(c)
+        snap = _textos(await c.call_tool("browser_extract", {"session_id": sid, "url": "https://ex.com/"}))
+        ref = _ref(snap, "button", "Adicionar")
+        r = await c.call_tool(
+            "browser_actions",
+            {"session_id": sid, "url": "https://ex.com/", "actions": [{"type": "click", "ref": ref}]},
+        )
+        await c.call_tool("close_session", {"session_id": sid})
+    t = _textos(r)
+    assert not r.is_error, t
+    assert f"1. click {ref}: ok" in t and "adicionado" in t
+
+
+@chromium
+async def test_actions_post_bloqueado_sem_allow_write_e_liberado_com(pedido):
+    acoes = [
+        {"type": "textbox", "selector": "input[name=nome]", "text": "Ana"},
+        {"type": "click", "selector": "button[type=submit]"},
+        {"type": "wait_time", "ms": 500},
+    ]
+    async with Client(build_server()) as c:
+        sid = await _abrir(c)
+        r = await c.call_tool("browser_actions", {"session_id": sid, "url": "https://ex.com/", "actions": acoes})
+        await c.call_tool("close_session", {"session_id": sid})
+    t = _textos(r)
+    assert not r.is_error, t
+    assert "Escrita bloqueada (RSP-M006): 1" in t and "POST https://ex.com/enviar" in t, t
+    assert "Snapshot de acessibilidade de https://ex.com/." in t and "Pedido" in t  # a página ficou onde estava
+    assert pedido == []
+
+    async with Client(build_server(allow_write=True)) as c:
+        sid = await _abrir(c)
+        r = await c.call_tool(
+            "browser_actions", {"session_id": sid, "url": "https://ex.com/", "actions": acoes, "mode": "text"}
+        )
+        await c.call_tool("close_session", {"session_id": sid})
+    t = _textos(r)
+    assert not r.is_error, t
+    assert pedido == ["nome=Ana&senha="]
+    assert "Recebido" in t and "Escrita bloqueada" not in t  # a página e o status são os do POST, não do goto
+
+
+@chromium
+async def test_actions_clique_para_caminho_negado_pelo_robots_da_rsp_r001(pedido):
+    async with Client(build_server()) as c:
+        sid = await _abrir(c)
+        r = await c.call_tool(
+            "browser_actions",
+            {
+                "session_id": sid,
+                "url": "https://ex.com/",
+                "actions": [{"type": "click", "selector": "a"}, {"type": "wait_time", "ms": 300}],
+            },
+        )
+        await c.call_tool("close_session", {"session_id": sid})
+    assert r.is_error and "RSP-R001" in _textos(r), _textos(r)
+
+
+@chromium
+async def test_actions_recusa_digitar_em_senha(pedido):
+    async with Client(build_server()) as c:
+        sid = await _abrir(c)
+        r = await c.call_tool(
+            "browser_actions",
+            {
+                "session_id": sid,
+                "url": "https://ex.com/",
+                "actions": [{"type": "textbox", "selector": "input[type=password]", "text": "hunter2"}],
+            },
+        )
+        await c.call_tool("close_session", {"session_id": sid})
+    t = _textos(r)
+    assert not r.is_error and "RSP-M011" in t, t
+
+
+@chromium
+async def test_save_e_load_state_restauram_o_cookie_em_outra_sessao(pedido):
+    async with Client(build_server()) as c:
+        a = await _abrir(c)
+        assert not (await c.call_tool("browser_fetch", {"session_id": a, "url": "https://ex.com/login"})).is_error
+        salvo = await c.call_tool("browser_save_state", {"session_id": a, "name": "loja"})
+        b = await c.call_tool("browser_open", {})
+        b = json.loads(_textos(b))["session_id"]
+        antes = _textos(
+            await c.call_tool("browser_fetch", {"session_id": b, "url": "https://ex.com/", "format": "text"})
+        )
+        carregado = await c.call_tool("browser_load_state", {"session_id": b, "name": "loja"})
+        depois = _textos(
+            await c.call_tool("browser_fetch", {"session_id": b, "url": "https://ex.com/", "format": "text"})
+        )
+        for sid in (a, b):
+            await c.call_tool("close_session", {"session_id": sid})
+    assert json.loads(_textos(salvo)) == {"state": "loja", "cookies": 1, "origins": 0, "domains": ["ex.com"]}
+    assert "abc123" not in _textos(salvo) + _textos(carregado)
+    assert "cookie:sessao" not in antes
+    assert "cookie:sessao=abc123" in depois, depois
+
+
+@chromium
+@pytest.mark.parametrize("acao", [{"type": "click", "selector": "#aba"}])
+async def test_actions_popup_para_caminho_negado_da_rsp_r001(pedido, acao):
+    async with Client(build_server()) as c:
+        sid = await _abrir(c)
+        r = await c.call_tool(
+            "browser_actions",
+            {"session_id": sid, "url": "https://ex.com/", "actions": [acao, {"type": "wait_time", "ms": 500}]},
+        )
+        await c.call_tool("close_session", {"session_id": sid})
+    assert r.is_error and "RSP-R001" in _textos(r), _textos(r)
+
+
+@chromium
+async def test_actions_iframe_para_caminho_negado_nao_carrega(pedido):
+    async with Client(build_server()) as c:
+        sid = await _abrir(c)
+        r = await c.call_tool(
+            "browser_actions",
+            {
+                "session_id": sid,
+                "url": "https://ex.com/",
+                "actions": [{"type": "click", "selector": "#noquadro"}, {"type": "wait_time", "ms": 500}],
+            },
+        )
+        await c.call_tool("close_session", {"session_id": sid})
+    t = _textos(r)
+    assert not r.is_error, t
+    assert "restrito" not in t
+
+
+@chromium
+async def test_actions_recusa_senha_mirando_o_label(pedido):
+    async with Client(build_server()) as c:
+        sid = await _abrir(c)
+        r = await c.call_tool(
+            "browser_actions",
+            {
+                "session_id": sid,
+                "url": "https://ex.com/",
+                "actions": [{"type": "textbox", "selector": "#rotulo", "text": "hunter2"}],
+            },
+        )
+        await c.call_tool("close_session", {"session_id": sid})
+    t = _textos(r)
+    assert not r.is_error and "RSP-M011" in t, t
