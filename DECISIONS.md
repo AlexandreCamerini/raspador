@@ -613,3 +613,66 @@ autônoma em que este lote foi feito, a pergunta foi bloqueada; ficaram em abert
 `skip`), porque fechar por política também é decisão do dono. O
 `browser_extract` segue `partial` até lá, porque as refs não têm uso sem ações. O ProxyRotator segue `partial` porque
 rotação por request é proibida (P006).
+
+## 2026-12-06: MCP `browser_actions` e save/load de estado
+
+O dono decidiu implementar os dois itens que estavam esperando decisão ("Implementar as duas").
+
+`browser_actions(session_id, url, actions, ...)` é um `session.fetch` com `page_action`: abre a URL, tira o snapshot
+de acessibilidade do `body` (o mesmo do `browser_extract` sem `css_selector`, que registra as refs no Playwright),
+roda as ações e devolve o log mais a página resultante, pelo mesmo pós-processamento do `browser_extract`.
+
+- Cada chamada abre e fecha a página, como o resto do MCP. As refs de um `browser_extract` valem no `browser_actions`
+  da mesma URL porque a numeração do `aria_snapshot(mode="ai")` é determinística para a mesma página. Verificado com
+  Chromium real. Página que muda entre carregamentos (A/B, anúncio) pode mudar as refs; o log mostra a ação que falhou.
+- Ações portadas do upstream: click, hover, move, mouse_down, mouse_up, wheel, textbox, checkbox, radio, combobox,
+  press_key, dialog, wait_time, wait_element, wait_load. Fora: `slowly` (atraso aleatório imitando gente é evasão) e
+  upload (leria arquivo local a pedido de uma página). Alvo é ref `(f\d+)?e\d+` ou CSS validado pelo cssselect com
+  `css=` fixado, sem XPath nem encadear motor do Playwright.
+- Até 30 ações; `wait_time` até 10 s; o teto de tempo vale para o lote. A primeira ação que falha encerra o lote.
+- Guardas, num escopo da sessão (`AsyncBrowserSession.action_scope`) aplicado na guarda da página (antes das rotas do
+  `page_setup`) e na do contexto (popups):
+  - sem `--allow-write`, método fora de GET/HEAD/OPTIONS é bloqueado. Fetch/XHR abortam; navegação de formulário
+    recebe 204 e a página fica onde está (abortar deixava a página em `chrome-error://`, que a checagem de URL final
+    recusava). WebSocket fecha durante o escopo: mensagem nele é escrita que o método não mostra;
+  - navegação de documento passa pelo robots.txt antes de sair; frame principal ou popup negado aborta e a
+    chamada dá `RSP-R001`, iframe negado só não carrega;
+  - digitar em `type=password`, `autocomplete` de senha, `one-time-code` ou `cc-*` é recusado (`RSP-M011`). Texto só
+    pelo `textbox`; `press_key` aceita só tecla nomeada.
+- Status e headers passam a vir da última navegação do frame principal (`_last_navigation`), no fetch síncrono e no
+  assíncrono. Depois de um clique que navega, o `goto` já não descreve a página.
+- O contexto ganhou guarda de WebSocket (`route_web_socket`), que só existia por página: popups abriam WebSocket
+  sem a guarda de rede.
+
+Save/load: `browser_save_state(session_id, name, overwrite=False)` e `browser_load_state(session_id, name)`.
+
+- O modelo escolhe só o nome (`^[a-z0-9][a-z0-9_-]{0,63}$`). O arquivo fica em `$RASPADOR_HOME/mcp-state` com a
+  checagem do crawldir (0700, dono). Escrita por temporário 0600 com `O_EXCL|O_NOFOLLOW` e `os.replace`; leitura com
+  `O_NOFOLLOW`, arquivo regular, dono e sem acesso de grupo/outros, até 10 MB, formato storage_state.
+- O load passa o dict ao Playwright, não o caminho: o arquivo conferido é o arquivo lido.
+- A saída traz contagens e domínios, nunca valores de cookie ou localStorage.
+- Sobrescrever exige `overwrite=true` (`RSP-M012`).
+
+Revisão de segurança independente, antes do commit. Corrigido com teste:
+
+- recusa de campo secreto contornável de quatro jeitos: campo renderizado depois da checagem, `<label>` mirado (o
+  `fill` do Playwright segue para o `control`), `press_key` tecla a tecla com foco em iframe ou shadow root, e
+  `press_key` num alvo não focável depois de clicar no campo. Agora o `textbox` fixa o nó com `element_handle`,
+  confere o campo redirecionado com JS fixo do servidor e preenche pelo mesmo nó; `press_key` só aceita tecla
+  nomeada;
+- robots pulado na primeira navegação de popup (o `Request.frame` ainda não existe): sem frame conta como principal;
+- iframe não passava pelo robots e o snapshot traz o conteúdo dele: toda navegação de documento é conferida, e
+  iframe negado só não carrega;
+- `load_state` fechava o contexto antes de criar o novo: estado inválido deixava a sessão inutilizável. Agora cria,
+  roteia e só então troca;
+- `_last_navigation` pegava o 204 da guarda e respostas de download: agora só vale navegação com a URL da página;
+- amostra de escritas bloqueadas limitada a 20, com contador;
+- arquivo de estado: `os.link` no caso sem sobrescrita (sem TOCTOU), `O_NONBLOCK` contra FIFO, teto de 10 MB também
+  ao gravar, e o erro de nome inexistente não lista mais os nomes salvos.
+
+Limites registrados no SECURITY: escrita por GET passa, campo de senha sem atributo reconhecível passa, estado
+carregado faz o navegador agir como o usuário, o escopo é da sessão (chamadas paralelas dividem o bloqueio), e
+WebSocket de Worker e `sendBeacon` no `pagehide` não foram verificados.
+
+Matriz: `browser_actions` e save/load viram `yes`; `browser_extract` segue `partial` só pela busca literal no lugar
+de regex. Paridade 97.7 → 99.0, só com entregas.

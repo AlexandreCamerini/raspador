@@ -7,8 +7,8 @@ Score gerado por `parity.py replica/features.csv`; números abaixo são a saída
 
 | métrica | valor |
 | --- | --- |
-| Overall | 97.7 / 100 (= feature score; não há layout) |
-| Feature score | 97.7 (71 features pontuadas; 10 skip de evasão, 2 de rede/comunidade e 4 por política/segurança fora) |
+| Overall | 99.0 / 100 (= feature score; não há layout) |
+| Feature score | 99.0 (71 features pontuadas; 10 skip de evasão, 2 de rede/comunidade e 4 por política/segurança fora) |
 | Must-haves | 25 de 25 |
 | Layout score | n/a: biblioteca + CLI + MCP, sem tela. `imgdiff.py` não se aplica |
 | Bugs abertos | 0 de qualquer severidade (bugs.md: BUG-001 a 009 fixed; C3, C4, C5 fechados) |
@@ -16,7 +16,7 @@ Score gerado por `parity.py replica/features.csv`; números abaixo são a saída
 Correção da matriz nesta rodada: três linhas de parsing (TextHandler/AttributesHandler, `find_similar`, geração de
 seletor CSS/XPath) estavam `no` embora funcionem via `raspador.Selector`, que herda o parser do upstream. Agora têm
 teste de contrato e estão `yes`. Efeito: 80.3 → 84.2; depois o ProxyPool v1 (ProxyRotator `partial`) levou a 84.9.
-Em 2026-11-28 o benchmark de parsing (`benchmarks/parsing.py`, travado em `tests/test_benchmark_parsing.py`) virou `yes`: 84.9 → 86.2; os testes dos lifecycle hooks (`tests/test_lifecycle_hooks.py`) levaram a 86.8; o Retry-After próprio e a caracterização do AutoThrottle (`tests/test_retry_after.py`), a 88.2; o backend de storage plugável (`adaptive.configure(storage=...)`), a 88.8; o MCP `browser_screenshot` (`partial`, sem observe), a 89.1; o download de arquivos pelo navegador (`tests/test_browser_download.py`), a 89.8; o `pierce_shadow` (`tests/test_shadow_dom.py`), a 90.5; a estratégia BFS/DFS (`crawl_strategy`, `tests/test_crawl_strategy.py`), a 91.1; em 2026-12-05 o teste de extração ponta a ponta do ShopifySpider (`tests/test_m4_templates.py`), a 91.4. Ainda em 2026-12-05, a rodada "zerar o backlog" levou a 97.7 por dois caminhos, que convém não misturar: entregas com teste (uvloop, `raspador shell`, MCP em HTTP com token, Agent Skill, `scrapling_response` rodando com Scrapy no CI, imagem Docker, `browser_screenshot` e `browser_network_*` completos) dão 95.1; reclassificar como `skip` por política ou segurança o que o projeto decidiu não fazer (HTTP/3, DoH, `browser_evaluate` e o `observe` em linha própria) tira essas linhas do denominador e leva aos 97.7. Nada foi marcado `yes` sem teste.
+Em 2026-11-28 o benchmark de parsing (`benchmarks/parsing.py`, travado em `tests/test_benchmark_parsing.py`) virou `yes`: 84.9 → 86.2; os testes dos lifecycle hooks (`tests/test_lifecycle_hooks.py`) levaram a 86.8; o Retry-After próprio e a caracterização do AutoThrottle (`tests/test_retry_after.py`), a 88.2; o backend de storage plugável (`adaptive.configure(storage=...)`), a 88.8; o MCP `browser_screenshot` (`partial`, sem observe), a 89.1; o download de arquivos pelo navegador (`tests/test_browser_download.py`), a 89.8; o `pierce_shadow` (`tests/test_shadow_dom.py`), a 90.5; a estratégia BFS/DFS (`crawl_strategy`, `tests/test_crawl_strategy.py`), a 91.1; em 2026-12-05 o teste de extração ponta a ponta do ShopifySpider (`tests/test_m4_templates.py`), a 91.4. Ainda em 2026-12-05, a rodada "zerar o backlog" levou a 97.7 por dois caminhos, que convém não misturar: entregas com teste (uvloop, `raspador shell`, MCP em HTTP com token, Agent Skill, `scrapling_response` rodando com Scrapy no CI, imagem Docker, `browser_screenshot` e `browser_network_*` completos) dão 95.1; reclassificar como `skip` por política ou segurança o que o projeto decidiu não fazer (HTTP/3, DoH, `browser_evaluate` e o `observe` em linha própria) tira essas linhas do denominador e leva aos 97.7. Nada foi marcado `yes` sem teste. Em 2026-12-06, o MCP `browser_actions` em lote e o save/load de estado do navegador pelo MCP, testados com Chromium real, levaram a 99.0; o `browser_extract` segue `partial` só pela busca literal no lugar de regex.
 
 ## Verdict
 
@@ -27,8 +27,8 @@ existem README, LICENSE + NOTICE do Scrapling e CI; falta publicar (PyPI ou repo
 com permissão. "Better than the original" não se aplica: `/replica-entrepreneur` não rodou.
 
 ## By area, weakest first
-- mcp                           72.2  (9 features)
 - fetch-http                    94.1  (6 features)
+- mcp                           94.4  (9 features)
 - fetch-browser                100.0  (12 features)
 - parsing                      100.0  (11 features)
 - adaptive                     100.0  (3 features)
@@ -42,9 +42,7 @@ com permissão. "Better than the original" não se aplica: `/replica-entrepreneu
 
 ## Missing, in build order
 - [should] fetch-http: ProxyRotator: cíclica, aleatória, ponderada, custom, partial  ([M4] exposto pela camada; proibido em spiders (upstream troca proxy a cada retry); só proxy fixo por domínio | v1: raspador.ProxyPool com afinidade estática por eTLD+1 (mapa ou rendezvous), sem failover; rotação por request e troca por bloqueio fora por política (P006); tests/test_proxy_pool.py)
-- [could] mcp: MCP: browser_actions em lote (clicar, preencher, teclado, esperar, diálogos), no  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession; should→could: MCP adiado para M4 | M4: fora do subconjunto; ações em lote ficam para depois)
-- [could] mcp: MCP: save/load de estado do navegador, no  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession;)
-- [could] mcp: MCP: browser_extract (snapshot com refs, HTML, Markdown, texto, busca por regex), partial  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession; should→could: MCP adiado para M4 | M4: browser_fetch devolve markdown/html/text sanitizado com seletor | browser_extract: snapshot de acessibilidade com refs do Playwright (aria_snapshot mode=ai), formatos do fetch e busca literal; refs não valem entre chamadas (sem browser_actions) e busca não é regex (re não interrompível); tests/test_mcp_extract.py; formato real do aria_snapshot verificado com Chromium no CI (tests/test_mcp_chromium.py))
+- [could] mcp: MCP: browser_extract (snapshot com refs, HTML, Markdown, texto, busca por regex), partial  ([M4] reimplementado sobre Playwright/SDK mcp, sem StealthySession; should→could: MCP adiado para M4 | M4: browser_fetch devolve markdown/html/text sanitizado com seletor | browser_extract: snapshot de acessibilidade com refs do Playwright (aria_snapshot mode=ai), formatos do fetch e busca literal; refs não valem entre chamadas (sem browser_actions) e busca não é regex (re não interrompível); tests/test_mcp_extract.py; formato real do aria_snapshot verificado com Chromium no CI (tests/test_mcp_chromium.py) | 2026-12-06: as refs agora valem no browser_actions da mesma URL (testado com Chromium real); segue partial só pela busca literal no lugar de regex, decisão de segurança)
 
 ## Left out on purpose (not scored)
 - HTTP/3: [M4] exposto pela camada; via curl_cffi ou httpx[http3]; avaliar se vale | política: http3/http_version estão em _EVASION_KWARGS (RSP-P002) desde o M1; no curl_cffi o HTTP/3 anda junto do impersonate de navegador. Reabrir é decisão do dono do projeto

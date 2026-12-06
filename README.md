@@ -251,7 +251,7 @@ explica em vez de insistir.
 
 O servidor oferece estas ferramentas, todas sem evasão: `make_request`, `open_request_session`,
 `session_make_request`, `browser_open`, `browser_fetch`, `browser_screenshot`, `browser_extract`,
-`browser_network_requests`,
+`browser_actions`, `browser_save_state`, `browser_load_state`, `browser_network_requests`,
 `browser_network_request`, `list_sessions` e `close_session`. As páginas devolvidas por `make_request`, `session_make_request` e
 `browser_fetch` são sanitizadas: elementos ocultos por estilo inline, `hidden`, `aria-hidden`, `<template>`, inputs
 ocultos, metadados, comentários e caracteres invisíveis (largura zero, tags Unicode, controles bidi, seletores de
@@ -269,11 +269,34 @@ por CSS não aparece, mas texto visível na imagem chega ao modelo como qualquer
 a imagem é recusada (`RSP-M008`).
 
 `browser_extract` devolve a árvore de acessibilidade da página (papéis, nomes e textos, com refs `[ref=eN]` do
-próprio Playwright, sem script injetado) ou os formatos do `browser_fetch`. As refs só valem dentro do snapshot: não
-há ferramenta que clique ou preencha por ref. O snapshot não tem o que está oculto por `display:none`, `hidden` ou
+próprio Playwright, sem script injetado) ou os formatos do `browser_fetch`. As refs valem dentro do snapshot e num
+`browser_actions` da mesma URL, que refaz o mesmo snapshot antes de agir. O snapshot não tem o que está oculto por `display:none`, `hidden` ou
 `aria-hidden`, mas traz o que o Markdown não traz: nomes acessíveis (`aria-label`, `alt`, `title`), destino de links
 e o conteúdo de iframes. Texto escondido por CSS (fora da tela, transparente) também passa. Trate tudo como dado.
 A busca (`search`) é texto literal, sem diferenciar caixa: regex escolhida pelo modelo poderia travar o servidor.
+
+`browser_actions` abre a URL, roda até 30 ações em ordem (clique, hover, mouse, roda, preencher campo, checkbox,
+radio, opção de select, tecla, resposta a diálogo e esperas) e devolve o log das ações e a página resultante no
+formato do `browser_extract`. Cada ação mira uma ref `eN` do snapshot ou um seletor CSS; não há XPath, JavaScript,
+upload de arquivo nem o atraso "humano" do upstream. A primeira ação que falha encerra o lote e o teto de tempo vale
+para o lote inteiro. As guardas durante as ações:
+
+- sem `--allow-write`, POST, PUT, DELETE e PATCH disparados pela página (envio de formulário, `fetch`) são
+  bloqueados e contados no log, e WebSocket fica fechado (`RSP-M006`). Formulário bloqueado não sai da página;
+- cada navegação de documento passa pelo robots.txt antes de sair, além da guarda de rede e da checagem da URL final.
+  Frame principal ou popup negado dá `RSP-R001`; iframe negado só não carrega;
+- texto só entra pelo `textbox`, que confere o campo que de fato recebe o texto (inclusive o campo de um `<label>`).
+  Campo de senha, código de uso único ou cartão (`type=password`, `autocomplete` de senha, `one-time-code` ou `cc-*`)
+  é recusado (`RSP-M011`). `press_key` aceita só teclas nomeadas (Enter, Tab, Escape, setas). Login fica com você;
+- status e headers devolvidos são os da última navegação (o POST do formulário, não o `goto`).
+
+Escrita por GET (formulário com `method=get`, link que apaga) não é bloqueada: o método não a distingue de leitura.
+
+`browser_save_state` salva cookies, localStorage e IndexedDB da sessão com um nome (`[a-z0-9][a-z0-9_-]*`, até 64)
+em `$RASPADOR_HOME/mcp-state/<nome>.json`, com 0600 num diretório 0700, sem sobrescrever a menos que
+`overwrite=true` (`RSP-M012`). `browser_load_state` recria o contexto da sessão com esse estado. O modelo escolhe
+só o nome, nunca o caminho, e recebe só contagens e domínios, nunca valores. Um estado carregado faz o navegador agir
+como você naquele site: salve só o que aceita entregar ao modelo.
 
 As ferramentas de texto (`make_request`, `session_make_request`, `browser_fetch`, `browser_extract`) recusam corpo binário com
 `RSP-M009` em vez de devolver lixo: o MCP não baixa arquivo. Para isso, use a biblioteca.
@@ -355,6 +378,8 @@ recusado. Cookies e os demais headers seguem; o robots.txt continua valendo.
 | RSP-B003 | navegador numa configuração em que a guarda de rede não vale: `cdp_url` fora do loopback, ou proxy `socks4`/`socks4a` |
 | RSP-F001 … F004 | crawldir inseguro ou em uso, falha ao gravar, arquivo de estado do navegador ausente |
 | RSP-M001 … M009 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot ou do extract sem elemento, screenshot acima de 2 MB, corpo binário (PDF, imagem) pedido como texto |
+| RSP-M011 | MCP `browser_actions`: digitar em campo de senha, código ou cartão é recusado; preencha você |
+| RSP-M012 | MCP: estado salvo inexistente, já existente sem `overwrite`, link simbólico, permissão aberta ou formato inválido |
 | RSP-H\<status\> | o servidor respondeu HTTP 4xx/5xx |
 
 ## Limites conhecidos

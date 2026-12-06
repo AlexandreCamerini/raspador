@@ -90,6 +90,15 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
   `link` de prefetch/preconnect: o navegador do sistema abre sem rodar script da página nem buscar nada na rede.
 - **Sem execução de código arbitrário** no raspador: não há `eval`, `exec`, `pickle` próprio nem `shell=True`. O
   único `subprocess` é o `raspador install`, com lista de argumentos.
+- **Ações no navegador pelo MCP (`browser_actions`).** Alvo só por ref do snapshot ou CSS validado, sem XPath,
+  JavaScript nem upload. Sem `--allow-write`, método de escrita e WebSocket ficam bloqueados durante as ações, na
+  página e nos popups. Cada navegação de documento (frame principal, popup, iframe) passa pelo robots.txt antes
+  de sair (`RSP-R001`). Texto só entra pelo `textbox`, que confere o campo que de fato recebe o texto, e campo de
+  senha, código ou cartão é recusado (`RSP-M011`); `press_key` só aceita teclas nomeadas, sem caractere. Testado
+  com Chromium real.
+- **Estado do navegador pelo MCP.** O modelo escolhe só um nome `[a-z0-9_-]`, nunca um caminho. O arquivo fica em
+  `$RASPADOR_HOME/mcp-state` (0700), nasce 0600 sem janela, link simbólico não é seguido e, ao ler, dono e permissão
+  são conferidos (`RSP-M012`). A saída traz só contagens e domínios.
 - **Diretórios e arquivos.** O `crawldir` novo nasce com permissão 0700 e tem lock exclusivo. Um `crawldir` de outro
   usuário ou com escrita para terceiros é recusado (`RSP-F001`).
 
@@ -152,8 +161,21 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
   (padrão 300 s) a cada resposta e fazer o spider esperar esse tempo em cada tentativa. A espera ocupa um dos
   `concurrent_requests`, então muitos domínios fazendo isso travam o crawl, e uma pausa só termina depois do prazo.
   Acima do teto, o domínio para. Baixe `max_retry_after` se isso importar.
-- **`save_state` do navegador** grava cookies e localStorage e só depois ajusta a permissão para 0600. Há uma janela
-  curta com a permissão padrão.
+- **`save_state` do navegador (biblioteca)** grava cookies e localStorage e só depois ajusta a permissão para 0600.
+  Há uma janela curta com a permissão padrão. O `browser_save_state` do MCP não tem essa janela: cria o temporário
+  com 0600 e `O_EXCL` e troca por rename.
+- **`browser_actions` e escrita por GET.** O bloqueio de escrita olha o método HTTP. Formulário com `method=get`,
+  link que apaga ou confirma algo, e dado digitado que vai na query string passam. O robots.txt e a guarda de rede
+  valem, mas não distinguem leitura de efeito colateral.
+- **`browser_actions` e campos secretos.** A recusa olha `type=password` e o `autocomplete` do campo. Campo de senha
+  sem esses atributos (texto comum mascarado por script) não é reconhecido.
+- **`browser_actions` e concorrência.** O escopo de guarda vale para a sessão inteira. Duas chamadas em paralelo na
+  mesma sessão dividem o bloqueio de escrita e o `RSP-R001`, e um `browser_fetch` em paralelo também fica com a
+  escrita bloqueada. Não vaza nada; só pode recusar além do necessário.
+- **Não verificado em `browser_actions`:** WebSocket aberto de dentro de um Worker e `sendBeacon` disparado em
+  `pagehide` enquanto a página fecha. Os dois podem sair sem passar pelo escopo.
+- **Estado carregado no MCP** faz o navegador agir como o usuário nos sites daquele estado, inclusive em
+  `browser_actions`. O modelo não lê os valores, mas age com eles.
 - **Mensagens de erro mantêm a query string** da URL. Usuário e senha na URL são mascarados; um token passado como
   `?access_token=` não é.
 - **Download do Chromium** (`raspador install`) vem dos servidores do Playwright e o host pode ser trocado por
