@@ -122,7 +122,10 @@ def test_estatico_tem_csp_e_cabecalhos_de_seguranca():
         assert r.status == 200, rota
         assert r.headers["Content-Type"].startswith(tipo)
         csp = r.headers["Content-Security-Policy"]
-        assert "default-src 'self'" in csp and "frame-ancestors 'none'" in csp
+        assert csp == (
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        )
         assert "unsafe-inline" not in csp and "unsafe-eval" not in csp
         assert r.headers["X-Content-Type-Options"] == "nosniff"
         assert r.headers["Referrer-Policy"] == "no-referrer"

@@ -3,145 +3,499 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Painel do raspador</title>
+<meta name="color-scheme" content="light dark">
+<title>raspador · painel local</title>
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
 </head>
 <body>
-<header class="topo">
-  <div class="marca">
-    <span class="nome">raspador</span>
-    <span class="sub">painel local</span>
-  </div>
-  <p class="regras">robots.txt sempre · User-Agent identificado · sem evasão anti-bot</p>
+<a class="pular" id="pular" href="#principal">Pular para o conteúdo</a>
+
+<header id="faixa" class="faixa" role="status" aria-live="off">
+  <span class="marca">raspador</span>
+  <span id="f-versao" class="item">versão …</span>
+  <span id="f-contato" class="item">contato …</span>
+  <span id="f-job" class="item">job: parado</span>
 </header>
 
-<div id="sem-token" class="alerta erro" hidden>
-  <strong>Sem token.</strong> Abra o painel pelo endereço completo que o comando <code>raspador ui</code> mostrou no
-  terminal (ele termina em <code>#token=...</code>).
+<div id="sem-token" class="banner" role="alert" hidden>
+  <strong>Sem token ou painel reiniciado.</strong> Abra o endereço completo que o comando
+  <code>raspador ui</code> mostrou no terminal (ele termina em <code>#token=...</code>). As ações ficam desativadas até lá.
 </div>
 
-<nav class="abas" role="tablist" aria-label="Seções">
-  <button role="tab" id="aba-ler" aria-controls="painel-ler" aria-selected="true">Ler página</button>
-  <button role="tab" id="aba-politica" aria-controls="painel-politica" aria-selected="false" tabindex="-1">Política do spider</button>
-  <button role="tab" id="aba-ambiente" aria-controls="painel-ambiente" aria-selected="false" tabindex="-1">Ambiente</button>
-</nav>
-
-<main>
-  <section id="painel-ler" role="tabpanel" aria-labelledby="aba-ler">
-    <form id="form-ler" class="cartao" novalidate>
-      <div class="campo largo">
-        <label for="ler-url">URL</label>
-        <input id="ler-url" type="url" required placeholder="https://quotes.toscrape.com/" autocomplete="url" spellcheck="false">
+<div class="layout">
+  <aside class="lateral">
+    <nav id="nav" aria-label="Principal">
+      <a id="nav-ler" href="#/ler" data-rota="ler"><span>Ler página</span><kbd>g l</kbd></a>
+      <a id="nav-crawl" href="#/crawl" data-rota="crawl"><span>Crawl</span><span id="nav-crawl-badge" class="selo-nav" hidden></span><kbd>g c</kbd></a>
+      <a id="nav-historico" href="#/historico" data-rota="historico"><span>Histórico</span><kbd>g h</kbd></a>
+      <a id="nav-politica" href="#/politica" data-rota="politica"><span>Política do spider</span><kbd>g p</kbd></a>
+      <a id="nav-ambiente" href="#/ambiente" data-rota="ambiente"><span>Ambiente</span><kbd>g a</kbd></a>
+    </nav>
+    <div class="rodape">
+      <p class="regras">robots.txt sempre · UA identificado · sem anti-bot</p>
+      <p class="chips">
+        <span id="chip-rede" class="chip-ro">rede privada: …</span>
+        <span id="chip-escrita" class="chip-ro">escrita: …</span>
+      </p>
+      <div class="pref">
+        <label for="tema">Tema</label>
+        <select id="tema">
+          <option value="auto">Auto</option>
+          <option value="claro">Claro</option>
+          <option value="escuro">Escuro</option>
+        </select>
       </div>
-      <div class="grade">
-        <div class="campo">
-          <label for="ler-seletor">Seletor CSS <span class="opcional">opcional</span></label>
-          <input id="ler-seletor" type="text" placeholder="article h2" spellcheck="false">
-        </div>
-        <div class="campo">
-          <label for="ler-formato">Formato</label>
-          <select id="ler-formato">
-            <option value="markdown">Markdown</option>
-            <option value="text">Texto</option>
-            <option value="html">HTML</option>
-          </select>
-        </div>
-        <div class="campo">
-          <label for="ler-max">Máximo de caracteres</label>
-          <input id="ler-max" type="number" min="1" max="500000" step="1" value="20000">
-        </div>
-        <div class="campo">
-          <label for="ler-timeout">Timeout (s)</label>
-          <input id="ler-timeout" type="number" min="1" max="120" step="1" value="30">
-        </div>
-      </div>
-      <fieldset class="opcoes">
-        <legend>Navegador</legend>
-        <label class="check"><input id="ler-js" type="checkbox"> Renderizar JavaScript (Chromium)</label>
-        <label class="check"><input id="ler-shadow" type="checkbox" disabled> Incluir Shadow DOM aberto</label>
-      </fieldset>
-      <div class="acoes">
-        <button type="submit" id="ler-enviar" class="primario">Ler</button>
-        <span id="ler-estado" class="estado" role="status" aria-live="polite"></span>
-      </div>
-    </form>
-
-    <div id="ler-resultado" class="cartao resultado" hidden>
-      <div id="ler-resumo" class="resumo"></div>
-      <div id="ler-erro" class="alerta erro" hidden></div>
-      <div id="ler-aviso" class="alerta" hidden></div>
-      <div class="barra-conteudo" id="ler-barra" hidden>
-        <span id="ler-tamanho"></span>
-        <button type="button" id="ler-copiar" class="secundario">Copiar</button>
-      </div>
-      <pre id="ler-conteudo" class="conteudo" tabindex="0" hidden></pre>
+      <label class="check pref"><input id="atalhos" type="checkbox" checked> Atalhos de teclado</label>
     </div>
-  </section>
+  </aside>
 
-  <section id="painel-politica" role="tabpanel" aria-labelledby="aba-politica" hidden>
-    <form id="form-politica" class="cartao" novalidate>
-      <p class="ajuda">Teste a configuração de um spider antes de rodar. A checagem é a mesma de quando a classe é
-        definida no seu código. Nada é buscado na rede.</p>
-      <div class="grade">
-        <div class="campo">
-          <label for="pol-delay">download_delay (s)</label>
-          <input id="pol-delay" type="number" step="0.1" value="1.0">
-          <span class="dica">mínimo 0,5 sem override</span>
-        </div>
-        <div class="campo">
-          <label for="pol-slots">concurrent_requests_per_domain</label>
-          <input id="pol-slots" type="number" step="1" value="1">
-          <span class="dica">de 1 a 4 sem override</span>
-        </div>
-        <div class="campo">
-          <label for="pol-estrategia">crawl_strategy</label>
-          <select id="pol-estrategia">
-            <option value="bfs">bfs: por nível</option>
-            <option value="dfs">dfs: fundo primeiro</option>
-            <option value="__outro">outro valor…</option>
-          </select>
-          <input id="pol-estrategia-outro" type="text" hidden aria-label="Outro valor de crawl_strategy" spellcheck="false">
-        </div>
-        <div class="campo">
-          <label for="pol-retry">max_retry_after (s)</label>
-          <input id="pol-retry" type="number" step="1" value="300">
-          <span class="dica">acima disso o domínio para</span>
-        </div>
-      </div>
-      <div class="campo largo">
-        <label for="pol-override">policy_override <span class="opcional">opcional</span></label>
-        <input id="pol-override" type="text" maxlength="500" placeholder="motivo, ex.: site de teste meu" spellcheck="false">
-        <span class="dica">libera o ritmo e vai para o log de auditoria; não libera robots.txt nem estratégia</span>
-      </div>
-      <fieldset class="opcoes">
-        <legend>robots.txt</legend>
-        <label class="check"><input id="pol-robots" type="checkbox" checked> robots_txt_obey</label>
-      </fieldset>
-      <div class="acoes">
-        <button type="submit" class="primario">Validar</button>
-        <button type="button" id="pol-padrao" class="secundario">Voltar ao padrão</button>
-        <span id="pol-estado" class="estado" role="status" aria-live="polite"></span>
-      </div>
-    </form>
+  <main id="principal" tabindex="-1">
 
-    <div id="pol-resultado" class="cartao resultado" hidden>
-      <div id="pol-veredito"></div>
-      <div class="barra-conteudo" id="pol-barra" hidden>
-        <span>Código pronto para colar</span>
-        <button type="button" id="pol-copiar" class="secundario">Copiar</button>
+    <!-- ================= LER ================= -->
+    <section id="tela-ler" class="tela" aria-labelledby="h-ler" hidden>
+      <h1 id="h-ler" tabindex="-1">Ler página</h1>
+      <div class="guia">
+        <p><strong>Como funciona:</strong> você informa o endereço de uma página e o raspador a busca como um leitor identificado, respeitando o robots.txt do site. O resultado é o conteúdo da página em texto legível ou uma imagem dela. Nada é gravado nem enviado ao site.</p>
+        <div class="exemplos" role="group" aria-label="Exemplos prontos">
+          <span class="muted">Experimente com um site de treino:</span>
+          <button type="button" class="secundario mini" data-exemplo="citacoes">Citações famosas (só o texto)</button>
+          <button type="button" class="secundario mini" data-exemplo="livro">Ficha de um livro (página inteira)</button>
+          <button type="button" class="secundario mini" data-exemplo="vitrine">Vitrine de livros (screenshot)</button>
+        </div>
       </div>
-      <pre id="pol-codigo" class="conteudo" tabindex="0" hidden></pre>
+      <div class="duas">
+        <form id="form-ler" class="cartao" novalidate>
+          <div class="campo">
+            <label for="ler-url">URL</label>
+            <input id="ler-url" class="mono" type="url" required placeholder="https://quotes.toscrape.com/" autocomplete="url" spellcheck="false" aria-describedby="ler-url-msg">
+            <span id="ler-url-msg" class="dica">Endereço completo da página, começando com https://.</span>
+          </div>
+
+          <fieldset class="seg">
+            <legend>Modo</legend>
+            <label><input type="radio" name="ler-modo" value="texto" checked><span>Texto/HTML</span></label>
+            <label><input type="radio" name="ler-modo" value="captura"><span>Screenshot</span></label>
+          </fieldset>
+          <p class="dica">Texto/HTML devolve o conteúdo; Screenshot devolve uma imagem JPEG da página.</p>
+
+          <fieldset class="seg">
+            <legend>Motor</legend>
+            <label><input type="radio" name="ler-motor" value="http" checked><span>HTTP</span></label>
+            <label><input type="radio" name="ler-motor" value="navegador"><span>Navegador (Chromium)</span></label>
+          </fieldset>
+          <p id="ler-motor-dica" class="dica">HTTP é rápido e basta para a maioria dos sites. Navegador abre um Chromium de verdade e roda o JavaScript da página: use quando o conteúdo só aparece depois de carregar.</p>
+          <p id="ler-motor-nota" class="dica" hidden>Screenshot sempre usa o navegador.</p>
+
+          <div class="campo">
+            <label for="ler-seletor">Seletor CSS <span class="opcional" id="ler-seletor-op">opcional</span></label>
+            <input id="ler-seletor" class="mono" type="text" placeholder=".quote .text" spellcheck="false" autocomplete="off">
+            <span class="dica">Recorta só a parte que interessa, usando um seletor CSS (o mesmo endereço que o navegador usa para achar um elemento). Ex.: <code>.quote .text</code> pega só o texto das citações; <code>h1</code> pega os títulos. Vazio: a página inteira.</span>
+          </div>
+
+          <div class="grade2">
+            <div class="campo">
+              <label for="ler-timeout">Timeout (s)</label>
+              <input id="ler-timeout" type="number" min="1" max="120" step="1" value="30" inputmode="numeric">
+              <span class="dica">Quanto esperar a resposta antes de desistir.</span>
+            </div>
+            <div class="campo" id="g-formato">
+              <label for="ler-formato">Formato</label>
+              <select id="ler-formato">
+                <option value="markdown">Markdown</option>
+                <option value="text">Texto</option>
+                <option value="html">HTML</option>
+              </select>
+              <span class="dica">Markdown preserva títulos e links; Texto tira toda marcação; HTML mostra o código.</span>
+            </div>
+            <div class="campo" id="g-max">
+              <label for="ler-max">Máx. de caracteres</label>
+              <input id="ler-max" type="number" min="1" max="500000" step="1" value="20000" inputmode="numeric">
+              <span class="dica">Corta o resultado acima disso e avisa.</span>
+            </div>
+            <div class="campo" id="g-alvo" hidden>
+              <label for="ler-alvo">Alvo da captura</label>
+              <select id="ler-alvo">
+                <option value="janela">Janela</option>
+                <option value="pagina">Página inteira</option>
+                <option value="elemento">Elemento (seletor)</option>
+              </select>
+              <span class="dica">Janela: o que cabe na tela. Página inteira: rola até o fim (máx. 8000 px). Elemento: só o que o seletor indicar.</span>
+            </div>
+          </div>
+
+          <fieldset class="opcoes" id="g-nav" hidden>
+            <legend>Navegador</legend>
+            <div class="campo">
+              <label for="ler-wait">Esperar elemento aparecer <span class="opcional">opcional · wait_selector</span></label>
+              <input id="ler-wait" class="mono" type="text" spellcheck="false" autocomplete="off" placeholder=".item">
+              <span class="dica">Só lê depois que este seletor existir na página. Útil quando a lista é montada por JavaScript.</span>
+            </div>
+            <label class="check"><input id="ler-idle" type="checkbox"> Esperar a página terminar de carregar (network_idle)</label>
+            <label class="check" id="g-shadow"><input id="ler-shadow" type="checkbox"> Incluir componentes encapsulados (Shadow DOM aberto)</label>
+            <label class="check" id="g-recursos"><input id="ler-recursos" type="checkbox"> Mais rápido: não baixar imagens, fontes e vídeos</label>
+          </fieldset>
+
+          <fieldset class="opcoes" id="g-escrita" hidden>
+            <legend>Escrita (painel iniciado com --allow-write)</legend>
+            <div class="grade2">
+              <div class="campo">
+                <label for="ler-metodo">Método</label>
+                <select id="ler-metodo">
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                </select>
+              </div>
+              <div class="campo">
+                <label for="ler-tipo">Tipo do corpo</label>
+                <select id="ler-tipo">
+                  <option value="json">JSON</option>
+                  <option value="form">Formulário</option>
+                  <option value="texto">Texto</option>
+                </select>
+              </div>
+            </div>
+            <div class="campo" id="g-corpo" hidden>
+              <label for="ler-corpo">Corpo</label>
+              <textarea id="ler-corpo" class="mono" rows="4" spellcheck="false"></textarea>
+              <span id="ler-corpo-dica" class="dica"></span>
+            </div>
+          </fieldset>
+          <p id="nota-escrita" class="dica" hidden>Escrita desligada (só GET).</p>
+
+          <div class="acoes">
+            <button type="submit" id="ler-enviar" class="primario acao">Ler</button>
+            <button type="button" id="ler-limpar" class="secundario">Limpar</button>
+            <span class="dica">Ctrl/Cmd+Enter envia</span>
+          </div>
+        </form>
+
+        <div id="ler-res" class="resultado" aria-live="off">
+          <div id="ler-vazio" class="cartao vazio">
+            <p class="vazio-ic" aria-hidden="true">⌕</p>
+            <p><strong>Nenhuma leitura ainda.</strong></p>
+            <ol class="passos">
+              <li>Cole o endereço de uma página, ou clique num exemplo acima.</li>
+              <li>Se quiser só um trecho, informe o seletor.</li>
+              <li>Pressione <strong>Ler</strong> (ou Ctrl/Cmd+Enter).</li>
+            </ol>
+            <p class="dica">Aqui aparece o conteúdo da página, com o código de resposta do site, o tempo que levou e o tamanho. Abas mostram o texto bruto e os cabeçalhos.</p>
+          </div>
+          <div id="ler-carregando" class="cartao" hidden aria-busy="true">
+            <p id="ler-carregando-t" class="muted">Lendo…</p>
+            <div class="esqueleto" aria-hidden="true"><span></span><span></span><span></span></div>
+          </div>
+          <div id="ler-erro" hidden></div>
+          <div id="ler-ok" class="cartao" hidden>
+            <h2 id="ler-cab-t" class="h-res" tabindex="-1">Resultado</h2>
+            <p id="ler-frase" class="leitura"></p>
+            <div id="ler-cab" class="resumo"></div>
+            <div id="ler-avisos"></div>
+            <div class="barra">
+              <div id="ler-abas" class="abas" role="tablist" aria-label="Formato do resultado">
+                <button type="button" role="tab" id="aba-previa" data-aba="previa" aria-selected="true" aria-controls="ler-p-previa">Prévia</button>
+                <button type="button" role="tab" id="aba-bruto" data-aba="bruto" aria-selected="false" tabindex="-1" aria-controls="ler-p-bruto">Bruto</button>
+                <button type="button" role="tab" id="aba-cab" data-aba="cab" aria-selected="false" tabindex="-1" aria-controls="ler-p-cab">Cabeçalhos de resposta</button>
+              </div>
+              <div class="barra-acoes">
+                <button type="button" id="ler-copiar" class="secundario">Copiar</button>
+                <button type="button" id="ler-baixar" class="secundario">Baixar</button>
+                <button type="button" id="ler-usar" class="secundario">Usar como seletor no Crawl</button>
+                <button type="button" id="ler-ajuste" class="secundario" hidden>100%</button>
+              </div>
+            </div>
+            <div id="ler-p-previa" role="tabpanel" aria-labelledby="aba-previa" tabindex="0" class="painel previa"></div>
+            <pre id="ler-p-bruto" role="tabpanel" aria-labelledby="aba-bruto" tabindex="0" class="painel codigo" hidden></pre>
+            <div id="ler-p-cab" role="tabpanel" aria-labelledby="aba-cab" tabindex="0" class="painel" hidden></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= CRAWL ================= -->
+    <section id="tela-crawl" class="tela" aria-labelledby="h-crawl" hidden>
+      <h1 id="h-crawl" tabindex="-1">Crawl</h1>
+      <div class="guia">
+        <p><strong>Como funciona:</strong> o crawl visita várias páginas de um mesmo site em sequência, seguindo os links que você indicar (por exemplo, o botão "próxima"). Em cada página ele recorta os blocos que se repetem (um produto, uma citação) e transforma cada bloco numa linha de tabela, com as colunas que você definir. Ao fim, exporte em JSON ou CSV. Pausar grava um ponto de retomada.</p>
+        <div class="exemplos" role="group" aria-label="Exemplos prontos">
+          <span class="muted">Experimente com um site de treino:</span>
+          <button type="button" class="secundario mini" data-exemplo-crawl="citacoes">Citações: texto, autor e tags de 3 páginas</button>
+          <button type="button" class="secundario mini" data-exemplo-crawl="livros">Livros: título, preço e estoque de 2 páginas</button>
+        </div>
+      </div>
+      <div class="duas">
+        <form id="form-crawl" class="cartao" novalidate>
+          <fieldset id="crawl-cfg" class="sem-borda">
+            <legend class="h-sec">Configuração</legend>
+            <div class="campo">
+              <label for="c-url">URL inicial</label>
+              <input id="c-url" class="mono" type="url" required placeholder="https://quotes.toscrape.com/" spellcheck="false" autocomplete="off">
+              <span id="c-dominio" class="dica">Só segue links do host da URL inicial.</span>
+            </div>
+            <div class="campo">
+              <label for="c-seguir">Seletor de links a seguir <span class="opcional">opcional</span></label>
+              <input id="c-seguir" class="mono" type="text" placeholder="li.next a" spellcheck="false" autocomplete="off">
+              <span class="dica">Quais links levar adiante. Ex.: <code>li.next a</code> é o botão "Next" da paginação. Vazio: lê só a página inicial.</span>
+            </div>
+            <div class="campo">
+              <label for="c-item">Seletor de itens <span class="opcional">opcional</span></label>
+              <input id="c-item" class="mono" type="text" placeholder=".quote" spellcheck="false" autocomplete="off">
+              <span class="dica">O bloco que se repete na página: cada um vira uma linha da tabela. Ex.: <code>div.quote</code>. Sem campos, a linha traz o texto do bloco; sem bloco nem campos, o título da página.</span>
+            </div>
+            <div class="campos-bloco">
+              <p class="h-sec" id="c-campos-t">Campos <span id="c-campos-n" class="muted"></span></p>
+              <p class="dica">Cada campo vira uma coluna: um nome e um seletor procurado dentro do bloco. "texto" pega o texto visível; "atributo" pega, por exemplo, o <code>href</code> de um link.</p>
+              <div id="c-campos" role="group" aria-labelledby="c-campos-t"></div>
+              <button type="button" id="c-add" class="secundario">Adicionar campo</button>
+              <datalist id="lista-attrs">
+                <option value="href"></option><option value="src"></option><option value="alt"></option>
+                <option value="title"></option><option value="content"></option><option value="datetime"></option>
+              </datalist>
+            </div>
+            <div class="grade2">
+              <div class="campo">
+                <label for="c-max">Máx. de páginas</label>
+                <input id="c-max" type="number" min="1" max="500" step="1" value="50" inputmode="numeric">
+                <span class="dica">Para depois de visitar este número de páginas.</span>
+              </div>
+              <div class="campo">
+                <label for="c-delay">Intervalo entre páginas (s)</label>
+                <input id="c-delay" type="number" min="0" step="0.1" value="1.0" inputmode="decimal">
+                <span class="dica">Pausa entre uma requisição e outra, para não sobrecarregar o site (download_delay).</span>
+              </div>
+              <div class="campo">
+                <label for="c-slots">Concorrência por domínio</label>
+                <input id="c-slots" type="number" min="1" max="4" step="1" value="1" inputmode="numeric">
+                <span class="dica">Páginas do site baixadas ao mesmo tempo. 1 é o mais educado.</span>
+              </div>
+              <div class="campo">
+                <label for="c-estrategia">Estratégia</label>
+                <select id="c-estrategia">
+                  <option value="bfs">bfs: por nível</option>
+                  <option value="dfs">dfs: fundo primeiro</option>
+                </select>
+                <span class="dica">Por nível visita primeiro os links mais próximos da página inicial.</span>
+              </div>
+            </div>
+            <p class="dica">robots.txt: sempre. Os limites de ritmo são conferidos pela política ao validar.</p>
+          </fieldset>
+          <div id="c-msgs" aria-live="off"></div>
+          <div class="acoes">
+            <button type="button" id="c-validar" class="secundario acao">Validar</button>
+            <button type="submit" id="c-iniciar" class="primario acao">Iniciar crawl</button>
+          </div>
+        </form>
+
+        <div class="coluna">
+          <div id="job" class="cartao">
+            <h2 class="h-sec" id="job-t" tabindex="-1">Job</h2>
+            <div id="job-vazio" class="vazio">
+              <p class="vazio-ic" aria-hidden="true">◌</p>
+              <p><strong>Nenhum crawl ainda.</strong> Preencha a configuração, ou use um dos exemplos do topo da tela, e pressione Iniciar crawl.</p>
+              <p class="dica">Aqui aparecem o progresso ao vivo (páginas visitadas, itens extraídos, bloqueios do robots.txt), os botões Pausar, Retomar e Cancelar e, abaixo, a tabela com os itens.</p>
+            </div>
+            <div id="job-corpo" hidden>
+              <p class="job-linha"><span id="job-estado" class="estado-job"></span> <span id="job-url" class="mono quebra"></span></p>
+              <p id="job-frase" class="leitura"></p>
+              <div id="job-barra" class="barra-prog" role="progressbar" aria-label="Progresso do crawl" aria-valuemin="0" aria-valuemax="50" aria-valuenow="0">
+                <div id="job-preench" class="preench"></div>
+              </div>
+              <dl class="contadores">
+                <div><dt>Páginas</dt><dd id="c-paginas">0</dd></div>
+                <div><dt>Itens</dt><dd id="c-itens">0</dd></div>
+                <div><dt>Agendadas</dt><dd id="c-fila">0</dd></div>
+                <div><dt>Erros</dt><dd id="c-erros">0</dd></div>
+                <div><dt>Bloqueadas por robots</dt><dd id="c-robots">0</dd></div>
+                <div><dt>Recusados</dt><dd id="c-recusados">0</dd></div>
+                <div><dt>Ritmo</dt><dd id="c-ritmo">0 req/min</dd></div>
+                <div><dt>Tempo</dt><dd id="c-tempo">00:00</dd></div>
+              </dl>
+              <p class="dica">Última URL: <span id="c-ultima" class="mono quebra">nenhuma</span></p>
+              <div id="job-avisos"></div>
+              <div class="acoes">
+                <button type="button" id="bt-pausar" class="secundario acao" hidden>Pausar</button>
+                <button type="button" id="bt-retomar" class="secundario acao" hidden>Retomar</button>
+                <button type="button" id="bt-cancelar" class="perigo acao" hidden>Cancelar</button>
+                <button type="button" id="bt-novo" class="secundario" hidden>Novo crawl</button>
+              </div>
+              <details id="job-eventos" class="eventos">
+                <summary>Eventos <span id="ev-n" class="muted"></span></summary>
+                <ul id="ev-lista" class="lista-ev"></ul>
+              </details>
+            </div>
+          </div>
+
+          <div id="jobs-cartao" class="cartao" hidden>
+            <h2 class="h-sec">Jobs desta execução</h2>
+            <div id="jobs-lista" class="rola"></div>
+          </div>
+
+          <div id="itens-cartao" class="cartao" hidden>
+            <div class="itens-topo">
+              <h2 class="h-sec" id="itens-t">Itens</h2>
+              <div class="barra-acoes">
+                <label class="filtro"><span class="vh">Filtrar itens</span><input id="it-filtro" type="search" placeholder="Filtrar (/)" spellcheck="false" autocomplete="off"></label>
+                <button type="button" id="bt-json" class="secundario">Exportar JSON</button>
+                <button type="button" id="bt-csv" class="secundario">Exportar CSV</button>
+              </div>
+            </div>
+            <div id="it-aviso"></div>
+            <div id="it-tabela" class="rola"></div>
+            <div id="it-pag" class="pag"></div>
+            <div id="it-detalhe" class="detalhe" hidden>
+              <div class="itens-topo">
+                <h3 class="h-sec" id="it-det-t" tabindex="-1">Item</h3>
+                <button type="button" id="it-det-fechar" class="secundario">Fechar</button>
+              </div>
+              <pre id="it-det-pre" class="codigo" tabindex="0"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= HISTÓRICO ================= -->
+    <section id="tela-historico" class="tela" aria-labelledby="h-hist" hidden>
+      <h1 id="h-hist" tabindex="-1">Histórico</h1>
+      <p class="guia">Tudo o que você leu, capturou ou rodou nesta execução do painel, com resultado e tempo. Fica só na memória: some quando o painel é encerrado.</p>
+      <div class="cartao">
+        <div class="itens-topo">
+          <div class="barra-acoes">
+            <label class="inline"><span>Tipo</span>
+              <select id="h-tipo">
+                <option value="">Todos</option>
+                <option value="ler">Ler</option>
+                <option value="enviar">Enviar</option>
+                <option value="captura">Captura</option>
+                <option value="crawl">Crawl</option>
+              </select>
+            </label>
+            <label class="check"><input id="h-erros" type="checkbox"> Só erros</label>
+          </div>
+          <div class="barra-acoes">
+            <button type="button" id="h-atualizar" class="secundario acao">Atualizar</button>
+            <button type="button" id="h-limpar" class="perigo acao">Limpar tudo</button>
+          </div>
+        </div>
+        <div id="h-msg"></div>
+        <div id="h-tabela" class="rola"></div>
+        <div id="h-detalhe" class="detalhe" hidden>
+          <div class="itens-topo">
+            <h2 class="h-sec" id="h-det-t" tabindex="-1">Parâmetros</h2>
+            <div class="barra-acoes">
+              <button type="button" id="h-repetir" class="secundario">Repetir (só preenche o formulário)</button>
+              <button type="button" id="h-det-fechar" class="secundario">Fechar</button>
+            </div>
+          </div>
+          <pre id="h-det-pre" class="codigo" tabindex="0"></pre>
+        </div>
+        <hr>
+        <label class="check"><input id="h-lembrar" type="checkbox"> Lembrar histórico neste navegador</label>
+        <p id="h-lembrar-nota" class="dica">Desligado por padrão. Ligado, grava só tipo, origem e caminho da URL (sem query, fragmento nem credencial), seletor, formato, motor, código RSP, status e data. Nunca grava corpo, conteúdo nem token. O servidor guarda só esta execução, em memória.</p>
+        <div id="h-locais"></div>
+      </div>
+    </section>
+
+    <!-- ================= POLÍTICA ================= -->
+    <section id="tela-politica" class="tela" aria-labelledby="h-pol" hidden>
+      <h1 id="h-pol" tabindex="-1">Política do spider</h1>
+      <p class="guia">Para quem escreve spiders em Python: confira aqui se uma configuração passa nas regras de boa conduta do raspador (ritmo mínimo, robots.txt obrigatório) e veja o trecho de código pronto.</p>
+      <div class="duas">
+        <form id="form-politica" class="cartao" novalidate>
+          <p class="ajuda">Teste a configuração de um spider antes de rodar. A checagem é a mesma de quando a classe é definida no seu código. Nada é buscado na rede.</p>
+          <div class="grade2">
+            <div class="campo">
+              <label for="pol-delay">download_delay (s)</label>
+              <input id="pol-delay" type="number" step="0.1" value="1.0" inputmode="decimal">
+              <span class="dica">mínimo 0,5 sem override</span>
+            </div>
+            <div class="campo">
+              <label for="pol-slots">concurrent_requests_per_domain</label>
+              <input id="pol-slots" type="number" step="1" value="1" inputmode="numeric">
+              <span class="dica">de 1 a 4 sem override</span>
+            </div>
+            <div class="campo">
+              <label for="pol-estrategia">crawl_strategy</label>
+              <select id="pol-estrategia">
+                <option value="bfs">bfs: por nível</option>
+                <option value="dfs">dfs: fundo primeiro</option>
+                <option value="__outro">outro valor…</option>
+              </select>
+              <input id="pol-estrategia-outro" type="text" hidden aria-label="Outro valor de crawl_strategy" spellcheck="false">
+            </div>
+            <div class="campo">
+              <label for="pol-retry">max_retry_after (s)</label>
+              <input id="pol-retry" type="number" step="1" value="300" inputmode="numeric">
+              <span class="dica">acima disso o domínio para</span>
+            </div>
+          </div>
+          <div class="campo">
+            <label for="pol-override">policy_override <span class="opcional">opcional</span></label>
+            <input id="pol-override" type="text" maxlength="500" placeholder="motivo, ex.: site de teste meu" spellcheck="false" autocomplete="off">
+            <span class="dica">Só vale para o ritmo e vai para o log de auditoria. Não libera robots.txt nem estratégia.</span>
+          </div>
+          <label class="check"><input id="pol-robots" type="checkbox" checked> robots_txt_obey</label>
+          <div class="acoes">
+            <button type="submit" class="primario acao">Validar</button>
+            <button type="button" id="pol-padrao" class="secundario">Voltar ao padrão</button>
+          </div>
+        </form>
+
+        <div id="pol-resultado" class="resultado" hidden>
+          <div id="pol-veredito"></div>
+          <div id="pol-ok" class="cartao" hidden>
+            <h2 class="h-sec">Política efetiva</h2>
+            <div id="pol-efetivo" class="rola"></div>
+            <div class="barra">
+              <span class="h-sec">Código pronto para colar</span>
+              <div class="barra-acoes">
+                <button type="button" id="pol-copiar" class="secundario">Copiar</button>
+                <button type="button" id="pol-usar" class="secundario">Usar no Crawl</button>
+              </div>
+            </div>
+            <pre id="pol-codigo" class="codigo" tabindex="0"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= AMBIENTE ================= -->
+    <section id="tela-ambiente" class="tela" aria-labelledby="h-amb" hidden>
+      <h1 id="h-amb" tabindex="-1">Ambiente</h1>
+      <p class="guia">Como este painel foi iniciado: com que nome se identifica aos sites, se pode enviar dados (escrita) e onde os crawls são gravados.</p>
+      <div class="cartao">
+        <p class="ajuda">Somente leitura. O que vale aqui foi definido ao iniciar o painel.</p>
+        <div id="amb-msg"></div>
+        <dl id="amb-lista" class="lista"></dl>
+      </div>
+      <div class="cartao">
+        <h2 class="h-sec">Como mudar</h2>
+        <p class="ajuda">As opções são do comando que inicia o painel; esta tela não tem controle para elas.</p>
+        <div class="barra">
+          <span class="muted">Comando</span>
+          <button type="button" id="amb-copiar" class="secundario">Copiar</button>
+        </div>
+        <pre id="amb-cmd" class="codigo" tabindex="0">raspador ui --contact mailto:voce@exemplo.com
+# rede privada (por sua conta e risco): --allow-private
+# escrita POST/PUT: --allow-write</pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="dlg" aria-labelledby="dlg-t" aria-describedby="dlg-d">
+  <div class="dlg-corpo">
+    <h2 id="dlg-t" class="h-sec">Confirmar</h2>
+    <p id="dlg-d"></p>
+    <div class="acoes fim">
+      <button type="button" id="dlg-nao" class="secundario">Cancelar</button>
+      <button type="button" id="dlg-sim" class="primario">Confirmar</button>
     </div>
-  </section>
+  </div>
+</dialog>
 
-  <section id="painel-ambiente" role="tabpanel" aria-labelledby="aba-ambiente" hidden>
-    <div class="cartao">
-      <dl id="amb-lista" class="lista"></dl>
-      <p class="ajuda">Contato e <code>--allow-private</code> são definidos ao iniciar o painel, não por aqui:</p>
-      <pre class="conteudo comando">raspador ui --contact mailto:voce@exemplo.com</pre>
-    </div>
-  </section>
-</main>
+<div id="toasts" class="toasts" role="region" aria-label="Notificações"></div>
+<div id="live-prog" class="vh" role="status" aria-live="polite"></div>
 </body>
 </html>

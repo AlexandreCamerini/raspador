@@ -676,3 +676,69 @@ WebSocket de Worker e `sendBeacon` no `pagehide` não foram verificados.
 
 Matriz: `browser_actions` e save/load viram `yes`; `browser_extract` segue `partial` só pela busca literal no lugar
 de regex. Paridade 97.7 → 99.0, só com entregas.
+## 2026-12-06: Painel v2 (interface gráfica do `raspador ui`)
+
+- O que mudou: o painel virou uma interface com cinco telas (Ler página com modo Screenshot, Crawl, Histórico,
+  Política do spider, Ambiente). Rotas novas em `raspador.webui`: `/api/enviar`, `/api/captura`, `/api/crawl/*`
+  e `/api/historico`. Módulo novo `raspador.webui_crawl` (spider genérico e jobs). Flags novas no `raspador ui`:
+  `--allow-write` e `--crawl-dir`. Limites de screenshot saíram do `mcp_server` para `raspador._captura`, usado
+  pelo MCP e pelo painel.
+- Evoluir, não criar outro: o painel de 2026-11-29 já tinha os portões (Host, Origin, token, Content-Type,
+  tamanho) numa função pura revisada duas vezes, servidor só com stdlib e 85 testes. Um segundo painel (FastAPI,
+  framework de frontend) traria dependência nova num pacote com pins fechados e uma segunda superfície de CSRF e
+  rebinding para revisar. As rotas novas entram na mesma tabela e passam pelos mesmos portões.
+- Isto reverte o "fora da v1: crawl com progresso" da entrada de 2026-11-29. O painel continua sem rodar código do
+  usuário: o crawl é um spider genérico montado com lista branca de campos, não um spider arbitrário.
+- Crawl:
+  - checkpoint é pickle; por isso a página só manda um id opaco gerado pelo servidor, e o diretório é criado pelo
+    servidor (`<base>/<id>`, 0700). A base é temporária ou o `--crawl-dir` de quem inicia o painel;
+  - sem `policy_override` e sem campo de robots: o ritmo mínimo e o robots.txt valem sempre;
+  - o `Spider` da biblioteca não checa rede interna em cada request (quem escreve o spider escolhe o alvo). No
+    painel a URL vem da página, então cada link passa por `check_public_url` antes de entrar na fila;
+  - pausar usa o `pause()` do upstream (checkpoint gracioso), chamado no loop do job por `call_soon_threadsafe`;
+    cancelar cancela a tarefa. Um job por vez (`RSP-I002`);
+  - só HTTP no crawl: o painel testa extração; spider com navegador continua sendo código do usuário.
+- Escrita: rota separada (`/api/enviar`) em vez de um campo `metodo` no `/api/ler`, para o `/api/ler` continuar
+  só GET e o teste antigo (`metodo` dá 400) valer. Sem `--allow-write`, 403 com `RSP-I003`.
+- Códigos novos `RSP-I001` a `RSP-I008` (painel). O "navegador ocupado", que não tinha código, virou `RSP-I001`.
+- CSP endurecida para `default-src 'none'` e `img-src 'self' blob:` (a captura vem em base64 e a página a mostra
+  por blob URL).
+- Histórico só na memória do servidor (até 200), URL sem credencial e sem corpo.
+- Orquestração: três subagentes. Definição (requisitos, fluxos, direção visual, 30 critérios de aceite),
+  orquestração (divergências spec x contrato e plano) e construção (os três estáticos). O contrato da API foi
+  congelado pela sessão principal antes do frontend, para não haver dois escritores no `webui.py`.
+- Testes: `tests/test_webui_v2.py` (escrita, captura com navegador falso, crawl de ponta a ponta contra o site
+  falso, pausa e retomada com checkpoint, reabertura de `--crawl-dir`, ids forjados, histórico, portões em todas as
+  rotas novas, CLI).
+- Verificação no navegador (painel rodando fora do sandbox, quotes.toscrape.com): leitura em Markdown, recusa de
+  169.254.169.254 como "Bloqueado por política" com `RSP-N002`, screenshot real pelo Chromium exibido por blob,
+  crawl de 5 páginas com pausa (checkpoint em disco, diretório 0700), retomada sem repetir página (50 itens),
+  histórico, Ambiente, 375 px sem rolagem horizontal, console sem erro, token fora da barra de endereço. Dois
+  defeitos achados e corrigidos: "null" solto no resumo e título setext do Markdown não reconhecido.
+- Revisão de segurança independente (7 achados, 4 provados por teste) e o que foi feito:
+  - retomar um job criado com `--allow-private` num painel sem a flag reproduzia o checkpoint sem guarda
+    (provado): agora `RSP-I005`, e retomar confere a URL inicial de novo;
+  - DNS rebinding entre checar e conectar no caminho HTTP (confiança 7): limite da biblioteca, registrado no
+    SECURITY como risco que continua, com a correção indicada;
+  - credencial da URL do crawl ia para `job.json` e API (provado): URL com `usuário:senha@` dá 400;
+  - pausa pedida logo depois de iniciar se perdia, porque o engine zera o pedido no começo do `crawl()` (provado):
+    a pausa é reafirmada no `on_start`, e a página mantém Cancelar ativo durante "pausando";
+  - job cancelado voltava como pausado depois de reiniciar (provado): cancelar apaga o checkpoint e o status
+    terminal salvo vence;
+  - corrida entre retomar e cancelar: as transições tomam o lock do gerente e depois o do job, nessa ordem;
+  - base temporária nunca apagada: sai no Ctrl-C;
+  - memória sem teto por bytes: 20 MB de itens por job e ~1 MB por resposta;
+  - de baixa confiança: `fullmatch` no id ao reabrir e `job.json` com id diferente do diretório é ignorado.
+- Painel auto-explicativo (pedido do dono: "auto explicativo e mostrar um resultado realista"): cada tela abre
+  com um "Como funciona"; cada campo técnico ganhou rótulo em português e uma linha de explicação (o nome do
+  parâmetro, como `download_delay`, fica entre parênteses para quem vem do código); o resultado abre com uma frase
+  em linguagem simples ("Li o trecho .quote .text de quotes.toscrape.com em 0,7 s por HTTP: 904 caracteres; o site
+  respondeu normalmente"), e o job de crawl também. Exemplos de um clique só em sites feitos para treino de raspagem
+  (toscrape.com): Ler roda direto (só leitura); Crawl só preenche e espera o Iniciar, que pede confirmação. Um
+  teste garante que os exemplos de crawl passam na validação do servidor. O Markdown da prévia passou a desenhar
+  tabela e linha horizontal (a ficha de produto vinha como texto cru). Campo `::attr(href)`/`::attr(src)` sai com
+  o endereço completo (`urljoin` com a URL da página): link relativo no CSV não serve fora do site. Ganho: um
+  usuário novo chega a um resultado real sem ler documentação. Custo: cerca de 4 KB a mais de HTML e textos para
+  manter em sincronia com a validação.
+- Fora deste lote: reaproveitar `browser_actions` e o save/load de estado do PR 16 no painel, e linha "Chromium
+  instalado" no Ambiente.

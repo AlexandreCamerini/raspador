@@ -24,6 +24,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from raspador import erros, http
+from raspador._captura import JPEG_QUALITY, MAX_SCREENSHOT_BYTES, MAX_SCREENSHOT_HEIGHT
 from raspador._render import Format, check_selector, render, strip_invisible
 from raspador.browser import AsyncBrowserSession
 from raspador.crawldir import UnsafeCrawldir
@@ -60,10 +61,6 @@ DEFAULT_MAX_CHARS = 50_000
 MAX_BROWSER_SESSIONS = 5
 MAX_HTTP_SESSIONS = 10
 Method = Literal["GET", "POST", "PUT", "DELETE"]
-# screenshot: JPEG (menor que PNG para foto de página), altura e bytes com teto que o modelo não muda
-MAX_SCREENSHOT_HEIGHT = 8_000
-MAX_SCREENSHOT_BYTES = 2_000_000
-JPEG_QUALITY = 70
 ExtractMode = Literal["snapshot", "markdown", "html", "text"]
 # busca literal, não regex: o `re` não pode ser interrompido, e um padrão escolhido pelo modelo travaria o servidor
 MAX_SEARCH = 200
