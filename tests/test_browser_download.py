@@ -386,6 +386,88 @@ async def test_async_download_que_nao_termina_no_timeout_e_cancelado(robots_vist
     assert dl.cancelado and dl.apagado
 
 
+class PaginaComDownloadNaFila(PaginaFalsa):
+    """Como no flake do CI: o `goto` levanta "Download is starting" antes de o handler `download` rodar; o evento
+    só chega quando algo bombeia a fila do dispatcher. Um `wait_for_event` registrado agora nunca o veria."""
+
+    def __init__(self, dl, bombeadas_ate_chegar=1):
+        super().__init__(None)
+        self.dl = dl
+        self.faltam = bombeadas_ate_chegar
+        self.esperas = 0
+
+    def goto(self, url, **kw):
+        raise Exception("Page.goto: Download is starting")
+
+    def wait_for_event(self, *a, **kw):
+        raise AssertionError("wait_for_event perde o evento que já está na fila")
+
+    def wait_for_timeout(self, ms):
+        self.esperas += 1
+        if self.dl is not None:
+            self.faltam -= 1
+            if self.faltam == 0:
+                self._emitir("download", self.dl)
+
+
+class PaginaComDownloadNaFilaAsync(PaginaComDownloadNaFila):
+    async def goto(self, url, **kw):
+        super().goto(url, **kw)
+
+    async def wait_for_timeout(self, ms):
+        super().wait_for_timeout(ms)
+
+    async def set_extra_http_headers(self, h):
+        pass
+
+    async def route(self, *a):
+        pass
+
+    async def route_web_socket(self, *a):
+        pass
+
+    async def close(self):
+        pass
+
+
+def test_download_com_handler_ainda_na_fila_nao_espera_o_timeout(robots_vistos, tmp_path):
+    arq = tmp_path / "dl"
+    arq.write_bytes(PDF)
+    pagina = PaginaComDownloadNaFila(DownloadFalso("https://ex.com/a.pdf", str(arq)), bombeadas_ate_chegar=3)
+    r = _sessao(pagina).fetch("https://ex.com/a.pdf")
+    assert r.body == PDF and pagina.esperas == 3
+
+
+def test_download_que_nunca_chega_falha_no_timeout_do_playwright(robots_vistos, monkeypatch):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    from raspador import erros
+
+    relogio = [0.0]
+    monkeypatch.setattr(browser.time, "monotonic", lambda: relogio[0])
+    pagina = PaginaComDownloadNaFila(None)
+    pagina_espera = pagina.wait_for_timeout
+
+    def espera(ms):  # o relógio anda o que a espera "demorou", inclusive além do nominal
+        relogio[0] += 0.08
+        pagina_espera(ms)
+
+    pagina.wait_for_timeout = espera
+    with pytest.raises(PlaywrightTimeout, match="download não começou") as exc:
+        _sessao(pagina).fetch("https://ex.com/a.pdf", timeout=200)
+    assert pagina.esperas == 3  # 0,08 s por espera: passa de 200 ms na terceira, não na quarta nominal
+    f = erros.descrever(exc.value, "cli")
+    assert f is not None and f.code == "RSP-B002"  # navegador, não "falha de rede"
+
+
+async def test_async_download_com_handler_ainda_na_fila(robots_vistos, tmp_path):
+    arq = tmp_path / "dl"
+    arq.write_bytes(PDF)
+    pagina = PaginaComDownloadNaFilaAsync(DownloadFalsoAsync("https://ex.com/a.pdf", str(arq)), bombeadas_ate_chegar=2)
+    r = await _sessao_async(pagina).fetch("https://ex.com/a.pdf")
+    assert r.body == PDF and pagina.esperas == 2
+
+
 # --- MCP: corpo binário não vira texto ------------------------------------------------------------------------------
 
 

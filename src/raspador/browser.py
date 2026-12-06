@@ -28,6 +28,7 @@ import ipaddress
 import logging
 import os
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -346,6 +347,38 @@ def _download_bytes(path: str, url: str, limit: int | None) -> bytes:
 
 def _is_download(error: Exception, downloads: list[Any]) -> bool:
     return bool(downloads) or "Download is starting" in str(error)
+
+
+_DOWNLOAD_POLL_MS = 50
+
+
+def _download_timeout(timeout_ms: int) -> Exception:
+    # o TimeoutError do Playwright (e não o builtin, que é OSError e viraria "falha de rede" em `erros`)
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    return PlaywrightTimeout(f"Timeout {timeout_ms}ms exceeded: o download não começou")
+
+
+def _wait_download(page: Any, downloads: list[Any], timeout_ms: int) -> Any:
+    """Espera o handler `download` encher a lista. Não usa `wait_for_event`: o `goto` pode levantar "Download is
+    starting" com o evento já emitido e o handler ainda na fila do dispatcher; um listener novo perderia o evento e
+    esperaria o timeout inteiro (flake do CI). `wait_for_timeout` bombeia a fila, então o handler roda. Prazo por
+    relógio monotônico; `timeout_ms=0` é sem limite, como no Playwright."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    while not downloads:
+        if timeout_ms and time.monotonic() >= deadline:
+            raise _download_timeout(timeout_ms)
+        page.wait_for_timeout(_DOWNLOAD_POLL_MS)
+    return downloads[0]
+
+
+async def _wait_download_async(page: Any, downloads: list[Any], timeout_ms: int) -> Any:
+    deadline = time.monotonic() + timeout_ms / 1000
+    while not downloads:
+        if timeout_ms and time.monotonic() >= deadline:
+            raise _download_timeout(timeout_ms)
+        await page.wait_for_timeout(_DOWNLOAD_POLL_MS)
+    return downloads[0]
 
 
 def _download_meta(nav: Any, dl: Any) -> tuple[Any, dict[str, str]]:
@@ -671,7 +704,7 @@ class BrowserSession:
                 if not _is_download(e, downloads):
                     self._refused_error(e)
                     raise
-                dl = downloads[0] if downloads else page.wait_for_event("download", timeout=opts.timeout)
+                dl = _wait_download(page, downloads, opts.timeout)
                 response = self._from_download(dl, url, navs[-1] if navs else None, opts)
             else:
                 response = self._from_page(page, nav, url, opts)
@@ -853,7 +886,7 @@ class AsyncBrowserSession(BrowserSession):
                 if not _is_download(e, downloads):
                     self._refused_error(e)
                     raise
-                dl = downloads[0] if downloads else await page.wait_for_event("download", timeout=opts.timeout)
+                dl = await _wait_download_async(page, downloads, opts.timeout)
                 response = await self._from_download_async(dl, url, navs[-1] if navs else None, opts)
             else:
                 response = await self._from_page_async(page, nav, url, opts)

@@ -37,12 +37,21 @@ jobs:
       - name: Chromium do Playwright
         run: uv run playwright install --with-deps chromium
       - name: Testes (e nenhum de Chromium ou porta local pode pular)
-        # aqui Chromium e porta local funcionam: só o template do Scrapy (extra não instalado) pode pular
+        # aqui Chromium e porta local funcionam: só os testes de extras opcionais (Scrapy, IPython) podem pular; o passo seguinte os roda
         run: |
           set -o pipefail
           uv run pytest -q -rs | tee pytest.log
           if grep -E "SKIPPED.*(Chromium|porta local)" pytest.log; then
             echo "testes de navegador/porta local pularam no CI" >&2
+            exit 1
+          fi
+      - name: Extras opcionais (uvloop, shell e integração Scrapy) rodam de verdade
+        # o passo acima não tem esses extras; aqui eles entram e nenhum desses testes pode pular
+        run: |
+          set -o pipefail
+          uv run --locked --extra uvloop --extra shell --with "scrapy>=2.13,<3" pytest -q -rs tests/test_spider.py tests/test_m4_templates.py tests/test_shell.py -k "uvloop or scrapy or ipython" | tee extras.log
+          if grep -q SKIPPED extras.log; then
+            echo "teste de extra opcional pulou" >&2
             exit 1
           fi
 
@@ -81,3 +90,31 @@ jobs:
           uv pip install --python /tmp/limpo "${whl}[mcp]"
           /tmp/limpo/bin/python -c "from raspador.mcp_server import build_server; build_server()"
           /tmp/limpo/bin/raspador mcp --help
+
+  imagem:
+    # build e fumaça da imagem a cada PR; publicar só acontece no publicar.yml, com tag v*
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: docker build -t raspador:ci .
+      - name: CLI, usuário sem root e só o Chromium do Playwright
+        run: |
+          set -euo pipefail
+          docker run --rm raspador:ci --version
+          docker run --rm raspador:ci mcp --help > /dev/null
+          [[ "$(docker run --rm --entrypoint id raspador:ci -u)" == "10001" ]]
+          # nenhum navegador além do Chromium (e o headless shell dele); nada baixado pelo patchright/scrapling
+          docker run --rm --entrypoint sh raspador:ci -c 'ls /opt/ms-playwright' | tee navegadores.txt
+          if grep -vE "^(chromium|chromium_headless_shell|ffmpeg)-" navegadores.txt; then exit 1; fi
+          docker run --rm --entrypoint sh raspador:ci -c 'test ! -e "$HOME/.cache/ms-playwright"'
+      - name: Chromium abre dentro da imagem
+        run: |
+          docker run --rm --entrypoint python raspador:ci -c "
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              b = p.chromium.launch()
+              print('chromium', b.version)
+              b.close()
+          "

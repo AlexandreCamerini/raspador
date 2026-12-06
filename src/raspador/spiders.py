@@ -117,6 +117,19 @@ def _retry_after(headers: Mapping[str, Any]) -> float | None:
     return max(secs, 0.0)
 
 
+def _require_fast_loop() -> None:
+    """`use_uvloop=True` sem o pacote: o anyio levanta ModuleNotFoundError no meio do `start`, sem dizer o que
+    instalar. Aqui o erro vem antes de abrir sessão, com o extra certo."""
+    import importlib.util
+    import sys
+
+    loop = "winloop" if sys.platform == "win32" else "uvloop"
+    if importlib.util.find_spec(loop) is None:
+        raise ModuleNotFoundError(
+            f'use_uvloop=True precisa do {loop}: pip install "raspador-compliant[uvloop]"', name=loop
+        )
+
+
 class OffsiteRequest(Exception):
     """Request ou redirect para fora de `allowed_domains`."""
 
@@ -577,6 +590,8 @@ class Spider(_UpstreamSpider):
             self._audit.record("policy_override", detail=self.policy_override)
 
     def start(self, use_uvloop: bool = False, **backend_options: Any):
+        if use_uvloop:
+            _require_fast_loop()
         if self.crawldir is None:
             return super().start(use_uvloop=use_uvloop, **backend_options)
         with crawl_lock(Path(self.crawldir)):

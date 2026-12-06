@@ -243,3 +243,33 @@ def test_redirect_do_spider_para_ip_interno_e_bloqueado(site, tmp_path):
 
     assert S().start().items == []
     assert not any("10.0.0.5" in u for u in fake.urls())
+
+
+def test_start_com_uvloop_repassa_ao_anyio_ou_explica_o_extra(site, tmp_path, monkeypatch):
+    import importlib.util
+
+    import anyio
+
+    site(
+        {
+            "https://ex.com/robots.txt": (200, "User-agent: *\nAllow: /\n", {}),
+            "https://ex.com/": (200, "<h1>a</h1>", {}),
+        }
+    )
+
+    class S(Base):
+        start_urls = ["https://ex.com/"]
+        audit_path = tmp_path / "audit.jsonl"
+
+        async def parse(self, response):
+            yield {"h1": response.css("h1::text").get()}
+
+    if importlib.util.find_spec("uvloop") is None:
+        with pytest.raises(ModuleNotFoundError, match=r"raspador-compliant\[uvloop\]"):
+            S().start(use_uvloop=True)
+        return
+    vistos = []
+    run = anyio.run
+    monkeypatch.setattr(anyio, "run", lambda *a, **kw: vistos.append(kw) or run(*a, **kw))
+    assert S().start(use_uvloop=True).items == [{"h1": "a"}]
+    assert vistos[0]["backend_options"]["use_uvloop"] is True
