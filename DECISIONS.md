@@ -742,3 +742,18 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
   manter em sincronia com a validação.
 - Fora deste lote: reaproveitar `browser_actions` e o save/load de estado do PR 16 no painel, e linha "Chromium
   instalado" no Ambiente.
+
+## 2026-12-07: Proxy fixo no painel (`raspador ui --proxy`)
+
+- O que mudou: `raspador ui` ganhou `--proxy` (e lê `RASPADOR_PROXY`, como `get` e `fetch`). O proxy é validado
+  ao abrir o painel (`webui.checar_proxy`) e repassado a `http.get`/`post`/`put`, à `BrowserSession` (que encadeia
+  no proxy de saída) e à sessão do spider do crawl (`spider_session(proxy=...)`). `/api/info` devolve o proxy
+  mascarado, e o painel o mostra na barra do topo e na tela Ambiente.
+- Por quê: o dono pediu para não expor o IP da própria máquina ao ler sites pelo painel. Privacidade de quem usa
+  cabe na política; esconder do site o que a ferramenta é não cabe.
+- Limites deliberados: um proxy por execução, definido no comando. A página não escolhe nem troca de proxy, e não
+  há pool nem rotação no painel: trocar de saída depois de um 403 ou 429 é evasão de bloqueio (mesmo motivo do
+  `RSP-P006` no spider). O User-Agent continua `raspador/<versão>`.
+- Recusado no mesmo pedido: modo furtivo do Scrapling, numa interface única ou separada, e "anonimato" no sentido
+  de trocar de IP e de identidade para o site não conseguir barrar. Quem tem autorização do site usa o Scrapling
+  direto, fora do raspador.

@@ -39,8 +39,8 @@ def rapido(monkeypatch):
     estado = {"atraso": 0.0}
     original = wc._classe_spider
 
-    def classe(job, contact, allow_private):
-        c = original(job, contact, allow_private)
+    def classe(job, contact, allow_private, proxy=None):
+        c = original(job, contact, allow_private, proxy)
         c.download_delay = estado["atraso"]
         c.autothrottle_enabled = False
         return c

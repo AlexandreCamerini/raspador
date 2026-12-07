@@ -342,7 +342,7 @@ class Job:
                     f.write(linha + "\n")
 
 
-def _classe_spider(job: Job, contact: str | None, allow_private: bool) -> type:
+def _classe_spider(job: Job, contact: str | None, allow_private: bool, proxy: str | None = None) -> type:
     from raspador.spiders import Spider
 
     cfg = job.cfg
@@ -418,6 +418,13 @@ def _classe_spider(job: Job, contact: str | None, allow_private: bool) -> type:
         "on_start": on_start,
         "on_close": on_close,
     }
+    if proxy:
+
+        def configure_sessions(self: Any, manager: Any) -> None:
+            # proxy fixo da sessão: robots.txt e páginas saem pelo mesmo egress; o spider recusa proxy por request
+            manager.add("default", http.spider_session(contact=contact, proxy=proxy))
+
+        attrs["configure_sessions"] = configure_sessions
     # a classe passa pelo __init_subclass__ do Spider: ritmo e estratégia fora da política viram PolicyError
     return type("PainelCrawl", (Spider,), attrs)
 
@@ -453,8 +460,10 @@ class Gerente:
         contact: str | None = None,
         allow_private: bool = False,
         base: str | Path | None = None,
+        proxy: str | None = None,
     ) -> None:
         self.contact = contact
+        self.proxy = proxy
         self.allow_private = allow_private
         self.persistente = base is not None
         if base is None:
@@ -501,7 +510,7 @@ class Gerente:
             vistos={urldefrag(cfg.url)[0]},
             allow_private=self.allow_private,
         )
-        _classe_spider(job, self.contact, self.allow_private)  # política antes de reservar o slot
+        _classe_spider(job, self.contact, self.allow_private, self.proxy)  # política antes de reservar o slot
         with self._lock:
             if any(j.status in ATIVOS for j in self.jobs.values()):
                 raise Recusa("RSP-I002", "já há um crawl rodando.", "pause ou cancele o atual antes de iniciar outro.")
@@ -597,7 +606,7 @@ class Gerente:
         final: Status = "concluido"
         spider = None
         try:
-            classe = _classe_spider(job, self.contact, self.allow_private)
+            classe = _classe_spider(job, self.contact, self.allow_private, self.proxy)
             spider = classe(crawldir=job.dir, interval=CHECKPOINT_S)
             with job.lock:
                 job.spider = spider

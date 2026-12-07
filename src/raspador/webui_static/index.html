@@ -15,6 +15,7 @@
   <span class="marca">raspador</span>
   <span id="f-versao" class="item">versão …</span>
   <span id="f-contato" class="item">contato …</span>
+  <span id="f-saida" class="item">saída …</span>
   <span id="f-job" class="item">job: parado</span>
 </header>
 
@@ -463,7 +464,7 @@
     <!-- ================= AMBIENTE ================= -->
     <section id="tela-ambiente" class="tela" aria-labelledby="h-amb" hidden>
       <h1 id="h-amb" tabindex="-1">Ambiente</h1>
-      <p class="guia">Como este painel foi iniciado: com que nome se identifica aos sites, se pode enviar dados (escrita) e onde os crawls são gravados.</p>
+      <p class="guia">Como este painel foi iniciado: com que nome se identifica aos sites, por onde sai a conexão (direta ou proxy), se pode enviar dados (escrita) e onde os crawls são gravados.</p>
       <div class="cartao">
         <p class="ajuda">Somente leitura. O que vale aqui foi definido ao iniciar o painel.</p>
         <div id="amb-msg"></div>
@@ -478,7 +479,10 @@
         </div>
         <pre id="amb-cmd" class="codigo" tabindex="0">raspador ui --contact mailto:voce@exemplo.com
 # rede privada (por sua conta e risco): --allow-private
-# escrita POST/PUT: --allow-write</pre>
+# escrita POST/PUT: --allow-write
+# esconder o seu IP atrás de um proxy seu: --proxy socks5h://host:1080
+#   com senha, prefira a variável RASPADOR_PROXY (fora do histórico do shell)
+# crawls que sobrevivem ao reinício: --crawl-dir ./crawls</pre>
       </div>
     </section>
   </main>
