@@ -79,10 +79,17 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
     (`RSP-I008`). O único script rodado na página é fixo do raspador (altura do documento).
   - Proxy (`raspador ui --proxy`): um só, fixo na execução, validado ao abrir (esquema http, https, socks5 ou
     socks5h, com host e porta). Vale para leitura, screenshot e crawl, e o robots.txt sai pelo mesmo proxy. Campo
-    `proxy` no corpo de qualquer rota dá HTTP 400; `/api/info` e a página só veem a URL com a credencial trocada
+    `proxy` no corpo das rotas de leitura, envio, captura e crawl dá HTTP 400 (as demais ignoram o corpo). Um
+    crawl de `--crawl-dir` só é retomado pela mesma saída com que começou: o `job.json` guarda um hash de esquema,
+    usuário, host e porta (sem a senha), e retomar sob outro `--proxy`, ou sem proxy, dá `RSP-I005`. Proxy
+    `http://` fora desta máquina recebe a credencial em texto claro (Basic): prefira `https://` ou socks5h por um
+    túnel seu; `/api/info` e a página só veem a URL com a credencial trocada
     por `***`. Esconde o IP de quem usa, não a identidade do raspador: User-Agent, robots.txt e parada em bloqueio
-    não mudam. Com socks5h ou proxy http(s), quem resolve o DNS é o proxy, e o DNS rebinding entre a checagem e
-    a conexão volta a ser possível do lado dele (mesmo limite já registrado para `proxy=` na biblioteca).
+    não mudam. As guardas de rede ainda resolvem cada host nesta máquina antes de conectar, então o seu
+    resolvedor de DNS continua vendo os domínios, mesmo com socks5h. Com socks5h ou proxy http(s), quem resolve
+    para conectar é o proxy, e o DNS rebinding entre a checagem e a conexão volta a ser possível do lado dele
+    (mesmo limite já registrado para `proxy=` na biblioteca). O painel fixa a URL do proxy, não o IP de saída:
+    um proxy que troca de IP sozinho (Tor, pool residencial rotativo) fica fora do que o painel garante.
   - Crawl (`/api/crawl/*`): a página nunca manda código, módulo nem caminho. O spider é genérico, montado com
     lista branca de campos e checado pela mesma política de um spider do usuário (sem `policy_override`: o ritmo
     mínimo vale sempre), com robots.txt obrigatório e domínio travado no host da URL inicial. URL com

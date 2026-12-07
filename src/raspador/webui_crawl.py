@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -256,6 +257,7 @@ class Job:
     itens_descartados: int = 0
     bytes_itens: int = 0
     allow_private: bool = False  # com que liberação o job foi criado (o checkpoint guarda requests já checados)
+    egress: str = "direto"  # impressão da saída de rede (proxy sem senha, em hash) com que o job começou
     erros: list[dict[str, Any]] = field(default_factory=list)
     recusados: int = 0
     ultima_url: str | None = None
@@ -319,6 +321,7 @@ class Job:
                 "vistos": sorted(self.vistos),
                 "recusados": self.recusados,
                 "allow_private": self.allow_private,
+                "egress": self.egress,
             }
         tmp = self.dir / "job.json.tmp"
         with _abrir_privado(tmp, "w") as f:
@@ -340,6 +343,16 @@ class Job:
             with _abrir_privado(self.dir / "items.jsonl", "a") as f:
                 for linha in linhas:
                     f.write(linha + "\n")
+
+
+def impressao_egress(proxy: str | None) -> str:
+    """Identidade da saída de rede sem a senha: "direto" ou hash de esquema, usuário, host e porta do proxy (a mesma
+    normalização do egress por domínio do spider). Vai para o job.json; a URL do proxy não vai."""
+    if not proxy:
+        return "direto"
+    p = urlsplit(proxy)
+    chave = f"{p.scheme.lower()}://{p.username or ''}@{(p.hostname or '').lower()}:{p.port or ''}"
+    return "proxy:" + hashlib.sha256(chave.encode()).hexdigest()[:16]
 
 
 def _classe_spider(job: Job, contact: str | None, allow_private: bool, proxy: str | None = None) -> type:
@@ -509,6 +522,7 @@ class Gerente:
             dir=self.base / job_id,
             vistos={urldefrag(cfg.url)[0]},
             allow_private=self.allow_private,
+            egress=impressao_egress(self.proxy),
         )
         _classe_spider(job, self.contact, self.allow_private, self.proxy)  # política antes de reservar o slot
         with self._lock:
@@ -528,6 +542,14 @@ class Gerente:
                 "RSP-I005",
                 f"o job {job.id} foi criado com --allow-private e este painel não tem a flag.",
                 "retome num painel iniciado com `raspador ui --allow-private`, ou inicie outro crawl.",
+            )
+        if job.egress != impressao_egress(self.proxy):
+            # o spider garante um egress por domínio só dentro de um run: retomar por outra saída seria trocar de
+            # proxy depois de um bloqueio (o mesmo que o RSP-P006 recusa dentro do run)
+            raise Recusa(
+                "RSP-I005",
+                f"o job {job.id} começou por outra saída de rede (proxy ou conexão direta) e não pode mudar no meio.",
+                "retome num painel iniciado com o mesmo --proxy (ou sem, se começou sem), ou inicie outro crawl.",
             )
         checar_alvo(job.cfg, self.allow_private)
         with self._lock, job.lock:  # sempre nesta ordem: gerente, depois job
@@ -673,6 +695,10 @@ class Gerente:
                 tem_ckpt = (d / "checkpoint.pkl").exists()
                 job.status = "pausado" if tem_ckpt and not terminal else _status_salvo(salvo)
                 job.allow_private = meta.get("allow_private") is True
+                egress = meta.get("egress", "direto")  # job.json de antes do --proxy: só existia saída direta
+                if not isinstance(egress, str):
+                    raise ValueError("egress do job.json inválido")
+                job.egress = egress
                 job.itens, job.bytes_itens = _ler_itens(d / "items.jsonl")
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
                 log.warning("job %s ignorado: %s", d.name, e)
