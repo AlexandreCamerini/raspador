@@ -68,9 +68,28 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
     - token aleatório por execução no header `X-Raspador-Token`, comparado em tempo constante e nunca em cookie;
     - `Content-Type: application/json`, contra CSRF de formulário;
     - corpo de até 64 KiB.
-  - Não envia header CORS. A CSP proíbe script inline e `eval`. O JS só usa `textContent`.
+  - Não envia header CORS. A CSP é `default-src 'none'` com `script-src`, `style-src` e `connect-src` em `'self'`
+    e `img-src 'self' blob:` (a captura vira blob na página): sem script inline, sem `eval`, nada de outro host. O
+    JS só usa `textContent` e `createElement`.
   - A API reaproveita `check_url`, `check_public_url` (salvo `--allow-private`), robots.txt e o sanitizador do
-    MCP, e só faz GET.
+    MCP. Só GET por padrão: POST e PUT (`/api/enviar`) só existem com `raspador ui --allow-write`; sem a flag a
+    rota responde 403 `RSP-I003` sem tocar a rede. A página não tem controle que ligue a flag nem campo de
+    User-Agent, proxy, header, cookie ou robots: campo fora da lista branca de cada rota dá HTTP 400.
+  - Screenshot (`/api/captura`): mesmos portões e guardas do navegador, JPEG com teto de 8000 px de altura e 2 MB
+    (`RSP-I008`). O único script rodado na página é fixo do raspador (altura do documento).
+  - Crawl (`/api/crawl/*`): a página nunca manda código, módulo nem caminho. O spider é genérico, montado com
+    lista branca de campos e checado pela mesma política de um spider do usuário (sem `policy_override`: o ritmo
+    mínimo vale sempre), com robots.txt obrigatório e domínio travado no host da URL inicial. URL com
+    `usuário:senha@` é recusada (iria para disco e API). Cada link passa por `check_public_url` antes de entrar
+    na fila. O checkpoint (pickle) fica em `<base>/<id>`: id de 12 hexadecimais gerado pelo servidor, diretório
+    0700 por `secure_crawldir`, `job.json` e `items.jsonl` 0600 sem seguir link simbólico, base temporária da
+    execução (apagada no Ctrl-C) ou o `--crawl-dir` de quem inicia o painel. Ao reabrir um `--crawl-dir`, só
+    entram diretórios com id do painel, `job.json` com o mesmo id e config revalidada. Retomar confere a URL
+    inicial de novo, e um job criado com `--allow-private` não retoma num painel sem a flag (o checkpoint guarda
+    requests checados sob a liberação). Cancelar apaga o checkpoint. Um job por vez, até 500 páginas, 5000 itens
+    e 20 MB de itens; a API devolve no máximo ~1 MB de itens por resposta.
+  - Histórico (`/api/historico`): só na memória do processo, até 200 entradas, URL sem `usuário:senha@` e sem
+    corpo de POST/PUT.
   - A checagem de política monta a classe só com uma lista branca de atributos, sem `eval`.
   - A página lembra só origem e caminho da última URL no `localStorage`; credencial, query e fragmento não ficam
     gravados. O `Host` sem porta só é aceito quando o painel roda na porta 80.
@@ -207,7 +226,16 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
 - **Token do painel no terminal e no histórico.** O `raspador ui` imprime o endereço com o token no terminal, e o
   navegador guarda a URL de abertura no histórico até a página tirá-lo da barra. O token vale só enquanto o processo
   roda; quem lê o terminal ou o histórico durante a execução usa o painel como você. Encerre com Ctrl-C ao terminar.
-- **Painel sem ritmo.** Cada clique em "Ler" é uma requisição, como na CLI; o intervalo mínimo só existe no Spider.
+- **Painel sem ritmo.** Cada clique em "Ler" ou "Capturar" é uma requisição, como na CLI; o intervalo mínimo só
+  existe no Spider (e no crawl do painel, que usa o Spider).
+- **Painel e DNS rebinding no caminho HTTP.** No `/api/ler` sem navegador, no `/api/enviar` e no crawl, a URL é
+  checada contra rede interna e a conexão HTTP resolve o nome de novo. Um DNS hostil com TTL zero, que responde IP
+  público na checagem e interno na conexão, ainda alcança um endereço interno (no `/api/enviar`, com POST ou PUT).
+  É o mesmo limite de `http.get` com `check_public_url` no MCP; o navegador não tem esse limite (IP fixado no proxy
+  de saída). A correção é fixar o IP checado na conexão curl (ou passar o HTTP pelo proxy de saída), na biblioteca
+  inteira: fica para um lote próprio. Achado da revisão do painel v2, confiança 7.
+- **Itens e checkpoint do crawl em disco.** Com `--crawl-dir`, `items.jsonl`, `job.json` e o checkpoint ficam nele
+  depois que o painel fecha (0700). Sem a flag, ficam no diretório temporário do sistema até a limpeza dele.
 - **`policy_override`** no Spider remove os limites de intervalo e concorrência, e só fica registrado se houver
   `audit_path` ou `crawldir`.
 

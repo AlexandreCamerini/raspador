@@ -15,12 +15,19 @@ que o navegador não manda ao servidor nem põe no Referer.
 
 A API reaproveita as guardas da biblioteca: `check_url`, `check_selector`, `check_public_url` (a menos que o
 painel suba com `--allow-private`, decisão de quem o inicia, nunca da página), robots.txt e `render(...,
-sanitize=True)`. Só GET: o painel não envia formulário nem escreve em site nenhum.
+sanitize=True)`. Por padrão só GET: POST e PUT (`/api/enviar`) só existem com o painel iniciado com
+`--allow-write`, decisão de quem o inicia, como no MCP. A página nunca liga isso.
+
+Rotas de v2: screenshot (`/api/captura`, JPEG em base64 que a página vira blob), crawl com checkpoint
+(`raspador.webui_crawl`: spider genérico, um job por vez, diretório do job criado pelo servidor) e histórico em
+memória desta execução (URL sem usuário e senha, sem corpo).
 """
 
 from __future__ import annotations
 
+import base64
 import hmac
+import itertools
 import json
 import logging
 import secrets
@@ -29,11 +36,16 @@ import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
+from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit, urlunsplit
 
 from raspador import __version__, erros, http
+from raspador import webui_crawl as wc
+from raspador._captura import JPEG_QUALITY, MAX_SCREENSHOT_BYTES, MAX_SCREENSHOT_HEIGHT
 from raspador._render import check_selector, render
 from raspador.policy import PolicyError, default_user_agent
+from raspador.webui_crawl import EntradaInvalida, Gerente, Recusa, validar_config
 
 log = logging.getLogger("raspador.webui")
 
@@ -41,7 +53,11 @@ MAX_BODY = 64 * 1024
 MAX_CHARS = (1, 500_000)
 TIMEOUT_S = (1, 120)
 MAX_OVERRIDE_CHARS = 500
+MAX_CORPO = 60_000  # corpo de POST/PUT: cabe no MAX_BODY com o resto do JSON
+MAX_HISTORICO = 200
 FORMATOS = ("markdown", "html", "text")
+ALVOS_CAPTURA = ("janela", "pagina", "elemento")
+TIPOS_CORPO = ("json", "form", "texto")
 _TEXT_TYPES = ("html", "xml", "json", "javascript")
 
 _ESTATICOS = {
@@ -51,7 +67,7 @@ _ESTATICOS = {
 }
 _SEGURANCA = {
     "Content-Security-Policy": (
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
@@ -73,8 +89,7 @@ _POLITICA: dict[str, tuple[type | tuple[type, ...], Any]] = {
 }
 
 
-class EntradaInvalida(ValueError):
-    """Corpo da API fora do formato: erro do chamador, HTTP 400."""
+__all__ = ["EntradaInvalida", "Painel", "make_server", "open_url"]
 
 
 @dataclass
@@ -124,6 +139,27 @@ def _descrever(e: Exception) -> dict[str, Any] | None:
     return _erro_rsp(f.code, f.message, f.hint)
 
 
+def _ocupado() -> dict[str, Any]:
+    return _erro_rsp("RSP-I001", "o navegador está ocupado com outra leitura.", "tente de novo em instantes.")
+
+
+def _recusa(e: Recusa) -> Resposta:
+    return _json(e.status, _erro_rsp(e.code, e.message, e.hint))
+
+
+def _sem_credencial(url: str) -> str:
+    """URL para o histórico: sem `usuário:senha@` (a query fica; o histórico não sai da memória do servidor)."""
+    try:
+        p = urlsplit(url)
+    except ValueError:
+        return ""
+    return urlunsplit((p.scheme, p.netloc.rpartition("@")[2], p.path, p.query, ""))
+
+
+class _SemElemento(Exception):
+    pass
+
+
 def _campo(dados: dict[str, Any], nome: str, tipo: type | tuple[type, ...], padrao: Any) -> Any:
     valor = dados.get(nome, padrao)
     tipos = tipo if isinstance(tipo, tuple) else (tipo,)
@@ -171,16 +207,39 @@ def _codigo_spider(efetivo: dict[str, Any]) -> str:
     return "\n".join(linhas) + "\n"
 
 
+def _cabecalhos(headers: Any) -> list[list[str]]:
+    """Cabeçalhos da resposta para exibir: Set-Cookie omitido, valores com teto."""
+    saida: list[list[str]] = []
+    for k, v in list(headers.items())[:100]:
+        nome = str(k)
+        valor = "«omitido»" if nome.lower() in ("set-cookie", "set-cookie2") else str(v)[:1000]
+        saida.append([nome, valor])
+    return saida
+
+
 class Painel:
     """Handler puro: `handle(método, caminho, headers, corpo) -> Resposta`. O servidor só faz o transporte."""
 
     def __init__(
-        self, port: int, token: str | None = None, contact: str | None = None, allow_private: bool = False
+        self,
+        port: int,
+        token: str | None = None,
+        contact: str | None = None,
+        allow_private: bool = False,
+        allow_write: bool = False,
+        crawl_dir: str | Path | None = None,
     ) -> None:
         self.port = port
         self.token = token or secrets.token_urlsafe(32)
         self.contact = contact
         self.allow_private = allow_private
+        self.allow_write = allow_write
+        self._crawl_dir = crawl_dir
+        self._gerente: Gerente | None = None
+        self._gerente_lock = threading.Lock()
+        self._historico: list[dict[str, Any]] = []
+        self._historico_lock = threading.Lock()
+        self._ids = itertools.count(1)
         self._hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         if port == 80:  # o navegador omite a porta padrão no Host e no Origin
             self._hosts |= {"127.0.0.1", "localhost"}
@@ -198,7 +257,22 @@ class Painel:
             if method != "GET":
                 return _falha(405, "método não permitido")
             return self._estatico(path)
-        rotas = {"/api/info": self._info, "/api/ler": self._ler, "/api/politica": self._politica}
+        rotas = {
+            "/api/info": self._info,
+            "/api/ler": self._ler,
+            "/api/enviar": self._enviar,
+            "/api/captura": self._captura,
+            "/api/politica": self._politica,
+            "/api/crawl/validar": self._crawl_validar,
+            "/api/crawl/iniciar": self._crawl_iniciar,
+            "/api/crawl/lista": self._crawl_lista,
+            "/api/crawl/estado": self._crawl_estado,
+            "/api/crawl/pausar": self._crawl_pausar,
+            "/api/crawl/retomar": self._crawl_retomar,
+            "/api/crawl/cancelar": self._crawl_cancelar,
+            "/api/historico": self._hist_listar,
+            "/api/historico/limpar": self._hist_limpar,
+        }
         if path not in rotas:
             return _falha(404, "rota inexistente")
         if method != "POST":
@@ -223,6 +297,8 @@ class Painel:
             return _json(200, rotas[path](dados))
         except EntradaInvalida as e:
             return _falha(400, str(e))
+        except Recusa as e:
+            return _recusa(e)
         except Exception:
             log.exception("erro inesperado no painel")
             return _falha(500, "erro inesperado no raspador (bug); veja o terminal onde o painel roda.")
@@ -241,43 +317,162 @@ class Painel:
             "user_agent": default_user_agent(self.contact),
             "contact": self.contact,
             "allow_private": self.allow_private,
-            "limites": {"max_chars": list(MAX_CHARS), "timeout": list(TIMEOUT_S)},
+            "allow_write": self.allow_write,
+            "crawl_base": str(self._crawl_dir) if self._crawl_dir else "diretório temporário desta execução",
+            "crawl_persistente": self._crawl_dir is not None,
+            "limites": {
+                "max_chars": list(MAX_CHARS),
+                "timeout": list(TIMEOUT_S),
+                "max_paginas": list(wc.MAX_PAGINAS),
+                "max_campos": wc.MAX_CAMPOS,
+                "max_itens": wc.MAX_ITENS,
+                "max_corpo": MAX_CORPO,
+            },
+            "formatos": list(FORMATOS),
         }
 
+    # --- histórico ---------------------------------------------------------------------------------------------
+
+    def _registrar(self, tipo: str, url: Any, params: dict[str, Any], r: dict[str, Any], ms: int | None) -> None:
+        erro = r.get("erro") or {}
+        entrada = {
+            "id": next(self._ids),
+            "tipo": tipo,
+            "quando": time.time(),
+            "url": _sem_credencial(url) if isinstance(url, str) else "",
+            "ok": bool(r.get("ok")),
+            "status": r.get("status"),
+            "code": erro.get("code"),
+            "ms": ms,
+            "params": params,
+        }
+        with self._historico_lock:
+            self._historico.append(entrada)
+            del self._historico[:-MAX_HISTORICO]
+
+    def _hist_listar(self, dados: dict[str, Any]) -> dict[str, Any]:
+        if dados:
+            raise EntradaInvalida("esta rota não recebe campos")
+        with self._historico_lock:
+            return {"ok": True, "entradas": list(reversed(self._historico))}
+
+    def _hist_limpar(self, dados: dict[str, Any]) -> dict[str, Any]:
+        if dados:
+            raise EntradaInvalida("esta rota não recebe campos")
+        with self._historico_lock:
+            self._historico.clear()
+        return {"ok": True}
+
+    # --- leitura -----------------------------------------------------------------------------------------------
+
     def _ler(self, dados: dict[str, Any]) -> dict[str, Any]:
-        desconhecidos = set(dados) - {"url", "css_selector", "js", "pierce_shadow", "formato", "max_chars", "timeout"}
+        navegador = {"pierce_shadow", "wait_selector", "network_idle", "disable_resources"}
+        desconhecidos = set(dados) - {"url", "css_selector", "js", "formato", "max_chars", "timeout", *navegador}
         if desconhecidos:
             raise EntradaInvalida(f"campos desconhecidos: {', '.join(sorted(desconhecidos))}")
+        url, selector, formato, max_chars, timeout = self._comuns(dados)
+        js = _campo(dados, "js", bool, False)
+        opcoes: dict[str, Any] = {}
+        for nome in ("pierce_shadow", "network_idle", "disable_resources"):
+            if _campo(dados, nome, bool, False):
+                opcoes[nome] = True
+        wait = _campo(dados, "wait_selector", (str, type(None)), None) or None
+        if wait is not None:
+            if len(wait) > wc.MAX_SELETOR:
+                raise EntradaInvalida(f"wait_selector acima de {wc.MAX_SELETOR} caracteres")
+            opcoes["wait_selector"] = wait
+        if opcoes and not js:
+            raise EntradaInvalida(f"{', '.join(sorted(opcoes))} só vale com js=true (navegador)")
+        params = {"css_selector": selector, "formato": formato, "js": js, **opcoes}
+        inicio = time.monotonic()
+        r = self._buscar(url, selector, formato, max_chars, timeout, js, opcoes, None)
+        self._registrar("ler", url, params, r, r.get("ms") or round((time.monotonic() - inicio) * 1000))
+        return r
+
+    def _enviar(self, dados: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_write:
+            raise Recusa(
+                "RSP-I003",
+                "a escrita (POST/PUT) está desligada neste painel; só GET é permitido.",
+                "quem decide é quem inicia o painel: `raspador ui --allow-write`.",
+                403,
+            )
+        permitidos = {"url", "metodo", "tipo_corpo", "corpo", "css_selector", "formato", "max_chars", "timeout"}
+        desconhecidos = set(dados) - permitidos
+        if desconhecidos:
+            raise EntradaInvalida(f"campos desconhecidos: {', '.join(sorted(desconhecidos))}")
+        url, selector, formato, max_chars, timeout = self._comuns(dados)
+        metodo = _campo(dados, "metodo", str, "POST")
+        if metodo not in ("POST", "PUT"):
+            raise EntradaInvalida("metodo precisa ser POST ou PUT")
+        tipo = _campo(dados, "tipo_corpo", str, "json")
+        if tipo not in TIPOS_CORPO:
+            raise EntradaInvalida(f"tipo_corpo precisa ser um de {', '.join(TIPOS_CORPO)}")
+        corpo = _campo(dados, "corpo", str, "")
+        if len(corpo) > MAX_CORPO:
+            raise EntradaInvalida(f"corpo acima de {MAX_CORPO} caracteres")
+        envio: dict[str, Any]
+        if tipo == "json":
+            try:
+                envio = {"json": json.loads(corpo or "null", parse_constant=_sem_constante)}
+            except (ValueError, RecursionError) as e:
+                raise EntradaInvalida("corpo não é JSON válido") from e
+        elif tipo == "form":
+            envio = {"data": corpo}
+        else:
+            envio = {"data": corpo.encode(), "headers": {"Content-Type": "text/plain; charset=utf-8"}}
+        params = {"metodo": metodo, "tipo_corpo": tipo, "css_selector": selector, "formato": formato}
+        r = self._buscar(url, selector, formato, max_chars, timeout, False, {}, (metodo, envio))
+        self._registrar("enviar", url, params, r, r.get("ms"))
+        return r
+
+    def _comuns(self, dados: dict[str, Any]) -> tuple[str, str | None, str, int, int]:
         if "url" not in dados:
             raise EntradaInvalida("url é obrigatória")
         url = _campo(dados, "url", str, "")
         selector = _campo(dados, "css_selector", (str, type(None)), None) or None
-        js = _campo(dados, "js", bool, False)
-        pierce = _campo(dados, "pierce_shadow", bool, False)
         formato = _campo(dados, "formato", str, "markdown")
         max_chars = _faixa("max_chars", _campo(dados, "max_chars", int, 20_000), MAX_CHARS)
         timeout = _faixa("timeout", _campo(dados, "timeout", int, 30), TIMEOUT_S)
         if formato not in FORMATOS:
             raise EntradaInvalida(f"formato precisa ser um de {', '.join(FORMATOS)}")
-        if pierce and not js:
-            raise EntradaInvalida("pierce_shadow só vale com js=true (navegador)")
+        return url, selector, formato, max_chars, timeout
 
+    def _guardas(self, url: str, *seletores: str | None) -> None:
+        http.check_url(url)
+        for s in seletores:
+            check_selector(s)
+        if not self.allow_private:
+            http.check_public_url(url)
+
+    def _buscar(
+        self,
+        url: str,
+        selector: str | None,
+        formato: Any,
+        max_chars: int,
+        timeout: int,
+        js: bool,
+        opcoes: dict[str, Any],
+        escrita: tuple[str, dict[str, Any]] | None,
+    ) -> dict[str, Any]:
         inicio = time.monotonic()
         try:
-            http.check_url(url)
-            check_selector(selector)
-            if not self.allow_private:
-                http.check_public_url(url)
+            self._guardas(url, selector, opcoes.get("wait_selector"))
             if js:
                 # um navegador por vez, sem fila: uma página que prende o navegador não trava os próximos pedidos
                 if not self._navegador.acquire(blocking=False):
-                    return _erro_rsp(None, "o navegador está ocupado com outra leitura.", "tente de novo em instantes.")
+                    return _ocupado()
                 try:
                     # public_target: o alvo é conferido de novo no IP que o proxy de saída vai usar (rebinding)
                     with _browser_session()(self.contact, allow_private=self.allow_private, public_target=True) as b:
-                        page = b.fetch(url, timeout=timeout * 1000, pierce_shadow=pierce)
+                        page = b.fetch(url, timeout=timeout * 1000, **opcoes)
                 finally:
                     self._navegador.release()
+            elif escrita is not None:
+                metodo, envio = escrita
+                enviar = http.post if metodo == "POST" else http.put
+                page = enviar(url, contact=self.contact, timeout=timeout, **envio)
             else:
                 page = http.get(url, contact=self.contact, timeout=timeout)
         except Exception as e:
@@ -290,9 +485,16 @@ class Painel:
         final = str(getattr(page, "url", url) or url)
         if status >= 400:
             f = erros.falha_http(status, final)
-            return _erro_rsp(f.code, f.message, f.hint)
-        base = {"ok": True, "status": status, "url_final": final, "ms": ms}
+            return {**_erro_rsp(f.code, f.message, f.hint), "status": status}
         headers = getattr(page, "headers", None) or {}
+        base = {
+            "ok": True,
+            "status": status,
+            "url_final": final,
+            "ms": ms,
+            "motor": "navegador" if js else "http",
+            "headers": _cabecalhos(headers),
+        }
         ctype = next((str(v) for k, v in headers.items() if k.lower() == "content-type"), "").lower()
         if ctype and not ctype.startswith("text/") and not any(t in ctype for t in _TEXT_TYPES):
             tipo = ctype.split(";")[0].strip()
@@ -318,6 +520,193 @@ class Painel:
             "tamanho": len(texto),
             "aviso": aviso,
         }
+
+    # --- screenshot --------------------------------------------------------------------------------------------
+
+    def _captura(self, dados: dict[str, Any]) -> dict[str, Any]:
+        permitidos = {"url", "alvo", "css_selector", "wait_selector", "network_idle", "timeout"}
+        desconhecidos = set(dados) - permitidos
+        if desconhecidos:
+            raise EntradaInvalida(f"campos desconhecidos: {', '.join(sorted(desconhecidos))}")
+        if "url" not in dados:
+            raise EntradaInvalida("url é obrigatória")
+        url = _campo(dados, "url", str, "")
+        alvo = _campo(dados, "alvo", str, "janela")
+        if alvo not in ALVOS_CAPTURA:
+            raise EntradaInvalida(f"alvo precisa ser um de {', '.join(ALVOS_CAPTURA)}")
+        selector = _campo(dados, "css_selector", (str, type(None)), None) or None
+        if alvo == "elemento" and not selector:
+            raise EntradaInvalida("alvo elemento precisa de css_selector")
+        if alvo != "elemento":
+            selector = None
+        wait = _campo(dados, "wait_selector", (str, type(None)), None) or None
+        idle = _campo(dados, "network_idle", bool, False)
+        timeout = _faixa("timeout", _campo(dados, "timeout", int, 30), TIMEOUT_S)
+        params = {"alvo": alvo, "css_selector": selector, "wait_selector": wait, "network_idle": idle}
+        r = self._capturar(url, alvo, selector, wait, idle, timeout)
+        self._registrar("captura", url, params, r, r.get("ms"))
+        return r
+
+    def _capturar(
+        self, url: str, alvo: str, selector: str | None, wait: str | None, idle: bool, timeout: int
+    ) -> dict[str, Any]:
+        inicio = time.monotonic()
+        shot: dict[str, Any] = {}
+
+        def capture(page: Any) -> None:
+            opts: dict[str, Any] = {"type": "jpeg", "quality": JPEG_QUALITY, "timeout": timeout * 1000}
+            if alvo == "elemento":
+                element = page.locator(selector).first
+                if element.count() == 0:
+                    raise _SemElemento
+                shot["data"] = element.screenshot(**opts)
+            elif alvo == "pagina":
+                # script fixo do raspador, nunca escolhido pela página do painel
+                altura = int(page.evaluate("() => document.documentElement.scrollHeight") or 0)
+                largura = (page.viewport_size or {}).get("width") or 1280
+                shot["altura"] = altura
+                shot["cortada"] = altura > MAX_SCREENSHOT_HEIGHT
+                clip = {"x": 0, "y": 0, "width": largura, "height": max(1, min(altura, MAX_SCREENSHOT_HEIGHT))}
+                shot["data"] = page.screenshot(full_page=True, clip=clip, **opts)
+            else:
+                shot["data"] = page.screenshot(**opts)
+
+        kw: dict[str, Any] = {"timeout": timeout * 1000, "page_action": capture}
+        if idle:
+            kw["network_idle"] = True
+        if wait:
+            kw["wait_selector"] = wait
+        try:
+            self._guardas(url, selector, wait)
+            if not self._navegador.acquire(blocking=False):
+                return _ocupado()
+            try:
+                with _browser_session()(self.contact, allow_private=self.allow_private, public_target=True) as b:
+                    page = b.fetch(url, **kw)
+            finally:
+                self._navegador.release()
+        except _SemElemento:
+            return _erro_rsp(
+                "RSP-I007", f"o seletor '{selector}' não encontrou elemento em {http.mask_userinfo(url)}.", None
+            )
+        except Exception as e:
+            descrito = _descrever(e)
+            if descrito is None:
+                raise
+            return descrito
+        status = int(getattr(page, "status", 0) or 0)
+        final = str(getattr(page, "url", url) or url)
+        if status >= 400:
+            f = erros.falha_http(status, final)
+            return {**_erro_rsp(f.code, f.message, f.hint), "status": status}
+        data: bytes = shot.get("data") or b""
+        if len(data) > MAX_SCREENSHOT_BYTES:
+            return _erro_rsp(
+                "RSP-I008",
+                f"a imagem tem {len(data)} bytes, acima do teto de {MAX_SCREENSHOT_BYTES}.",
+                "use a janela visível ou um elemento.",
+            )
+        return {
+            "ok": True,
+            "status": status,
+            "url_final": final,
+            "ms": round((time.monotonic() - inicio) * 1000),
+            "mime": "image/jpeg",
+            "imagem_b64": base64.b64encode(data).decode("ascii"),
+            "bytes": len(data),
+            "cortada": bool(shot.get("cortada")),
+            "altura_pagina": shot.get("altura"),
+        }
+
+    # --- crawl -------------------------------------------------------------------------------------------------
+
+    @property
+    def gerente(self) -> Gerente:
+        """Criado no primeiro uso: abrir o painel não cria diretório."""
+        with self._gerente_lock:
+            if self._gerente is None:
+                self._gerente = Gerente(self.contact, self.allow_private, self._crawl_dir)
+            return self._gerente
+
+    def _politica_crawl(self, cfg: wc.ConfigCrawl) -> dict[str, Any] | None:
+        try:
+            wc.checar_politica(cfg)
+        except PolicyError as e:
+            return _descrever(e)
+        return None
+
+    def _crawl_validar(self, dados: dict[str, Any]) -> dict[str, Any]:
+        cfg = validar_config(dados)
+        try:
+            http.check_url(cfg.url)
+            for seletor in cfg.seletores():
+                check_selector(seletor)
+        except Exception as e:
+            descrito = _descrever(e)
+            if descrito is None:
+                raise
+            return descrito
+        recusa = self._politica_crawl(cfg)
+        if recusa is not None:
+            return recusa
+        return {"ok": True, "efetivo": {**cfg.para_json(), "robots_txt_obey": True}}
+
+    def _crawl_iniciar(self, dados: dict[str, Any]) -> dict[str, Any]:
+        cfg = validar_config(dados)
+        params = {k: v for k, v in cfg.para_json().items() if k != "url"}
+        try:
+            # guardas de URL e seletor, política da classe e slot livre: tudo antes de criar o diretório do job
+            job = self.gerente.iniciar(cfg)
+        except Exception as e:
+            descrito = _descrever(e)
+            if descrito is None:
+                raise
+            self._registrar("crawl", cfg.url, params, descrito, None)
+            return descrito
+        self._registrar("crawl", cfg.url, {**params, "job": job["id"]}, {"ok": True}, None)
+        return {"ok": True, "job": job}
+
+    def _so(self, dados: dict[str, Any], *campos: str) -> None:
+        desconhecidos = set(dados) - set(campos)
+        if desconhecidos:
+            raise EntradaInvalida(f"campos desconhecidos: {', '.join(sorted(desconhecidos))}")
+
+    def _crawl_lista(self, dados: dict[str, Any]) -> dict[str, Any]:
+        self._so(dados)
+        jobs = self.gerente.lista()
+        ativo = next((j["id"] for j in jobs if j["status"] in wc.ATIVOS), None)
+        return {"ok": True, "jobs": jobs, "ativo": ativo}
+
+    def _crawl_estado(self, dados: dict[str, Any]) -> dict[str, Any]:
+        self._so(dados, "id", "desde")
+        wc.validar_id(dados.get("id"))  # antes de criar a base do crawl
+        return {"ok": True, "job": self.gerente.estado(dados.get("id"), dados.get("desde", 0))}
+
+    def _crawl_pausar(self, dados: dict[str, Any]) -> dict[str, Any]:
+        self._so(dados, "id")
+        wc.validar_id(dados.get("id"))  # antes de criar a base do crawl
+        return {"ok": True, "job": self.gerente.pausar(dados.get("id"))}
+
+    def _crawl_retomar(self, dados: dict[str, Any]) -> dict[str, Any]:
+        self._so(dados, "id")
+        wc.validar_id(dados.get("id"))  # antes de criar a base do crawl
+        try:
+            return {"ok": True, "job": self.gerente.retomar(dados.get("id"))}
+        except Exception as e:  # a URL inicial é conferida de novo: rede interna, URL ou seletor viram RSP
+            descrito = _descrever(e)
+            if descrito is None:
+                raise
+            return descrito
+
+    def _crawl_cancelar(self, dados: dict[str, Any]) -> dict[str, Any]:
+        self._so(dados, "id")
+        wc.validar_id(dados.get("id"))  # antes de criar a base do crawl
+        return {"ok": True, "job": self.gerente.cancelar(dados.get("id"))}
+
+    def encerrar(self) -> None:
+        """Ctrl-C: o crawl ativo pausa com checkpoint antes de o processo sair."""
+        if self._gerente is not None:
+            self._gerente.encerrar()
 
     def _politica(self, dados: dict[str, Any]) -> dict[str, Any]:
         desconhecidos = set(dados) - set(_POLITICA)
@@ -377,10 +766,22 @@ class _Servidor(ThreadingHTTPServer):
     painel: Painel
 
 
-def make_server(port: int = 0, contact: str | None = None, allow_private: bool = False) -> _Servidor:
+def make_server(
+    port: int = 0,
+    contact: str | None = None,
+    allow_private: bool = False,
+    allow_write: bool = False,
+    crawl_dir: str | Path | None = None,
+) -> _Servidor:
     """Servidor no loopback. Porta 0 escolhe uma livre; o painel é montado com a porta real."""
     srv = _Servidor(("127.0.0.1", port), _Handler)
-    srv.painel = Painel(port=srv.server_address[1], contact=contact, allow_private=allow_private)
+    srv.painel = Painel(
+        port=srv.server_address[1],
+        contact=contact,
+        allow_private=allow_private,
+        allow_write=allow_write,
+        crawl_dir=crawl_dir,
+    )
     return srv
 
 

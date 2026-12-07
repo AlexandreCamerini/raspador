@@ -329,19 +329,36 @@ Para testar sem escrever código, há um painel no navegador:
 raspador ui --contact mailto:voce@exemplo.com
 ```
 
-O comando abre o navegador num endereço como `http://127.0.0.1:53841/#token=...`. São três abas:
+O comando abre o navegador num endereço como `http://127.0.0.1:53841/#token=...`. Cada tela abre com um "Como funciona" curto,
+cada campo tem uma explicação em linguagem simples, e Ler e Crawl têm exemplos de um clique em sites de treino
+(quotes.toscrape.com e books.toscrape.com) que mostram um resultado real. São cinco telas:
 
-- **Ler página:** URL, seletor CSS, formato (Markdown, texto ou HTML), limite de caracteres, timeout e, com o
-  Chromium, JavaScript e Shadow DOM aberto. Mostra o status, a URL final, o tempo e o conteúdo sanitizado. Uma recusa
-  aparece com o código `RSP-...`, o motivo e o que fazer em vez disso.
+- **Ler página:** URL, seletor CSS, formato (Markdown, texto ou HTML), limite de caracteres e timeout, pelo HTTP ou
+  pelo Chromium (com `wait_selector`, rede ociosa, Shadow DOM aberto e sem imagens/fontes). Mostra status, URL
+  final, tempo, cabeçalhos da resposta (`Set-Cookie` omitido) e o conteúdo sanitizado, para copiar ou baixar. No
+  modo **Screenshot**, captura a janela, a página inteira (cortada em 8000 px) ou um elemento, em JPEG.
+- **Crawl:** um spider genérico com checkpoint. Você dá a URL inicial, o seletor dos links a seguir, o seletor dos
+  itens e os campos (`span.t::text`, `a::attr(href)` ou um seletor de elemento, que vira o texto dele), o máximo de
+  páginas (até 500) e o ritmo (`download_delay`, concorrência por domínio, `bfs`/`dfs`). Campos `::attr(href)` e
+  `::attr(src)` saem como endereço completo. O robots.txt vale sempre,
+  o domínio fica travado no host inicial e não há `policy_override`. Um job por vez, com progresso, pausar (grava o
+  checkpoint), retomar e cancelar; os itens (até 5000) saem em JSON ou CSV.
+- **Histórico:** as leituras, capturas, envios e crawls desta execução (só em memória, URL sem usuário e senha).
 - **Política do spider:** valida `download_delay`, `concurrent_requests_per_domain`, `crawl_strategy`,
   `max_retry_after`, `robots_txt_obey` e `policy_override` com a mesma checagem da definição da classe, sem buscar
   nada na rede, e devolve a classe pronta para colar.
-- **Ambiente:** versão, User-Agent efetivo, contato e limites.
+- **Ambiente:** versão, User-Agent efetivo, contato, flags e limites, só leitura.
 
-O painel escuta só em `127.0.0.1` e exige o token do endereço em cada chamada. Ele só faz GET e recusa `localhost` e
-rede privada, a menos que seja iniciado com `--allow-private`. Opções: `--port` (padrão: uma livre) e
-`--no-browser` (só mostra o endereço). Ctrl-C encerra.
+O painel escuta só em `127.0.0.1` e exige o token do endereço em cada chamada. As liberações são do comando, nunca
+da página:
+
+- `--allow-private`: aceita `localhost` e rede privada (recusados por padrão);
+- `--allow-write`: mostra o envio de POST e PUT (por padrão só GET; sem a flag a API responde `RSP-I003`);
+- `--crawl-dir DIR`: guarda checkpoints e itens em `DIR` (0700), para retomar um crawl depois de reiniciar o
+  painel. Sem ela, ficam num diretório temporário desta execução.
+
+Outras opções: `--port` (padrão: uma livre) e `--no-browser` (só mostra o endereço). Ctrl-C pausa o crawl ativo e
+encerra.
 
 ### Shell (`raspador shell`)
 
@@ -380,6 +397,7 @@ recusado. Cookies e os demais headers seguem; o robots.txt continua valendo.
 | RSP-M001 … M009 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot ou do extract sem elemento, screenshot acima de 2 MB, corpo binário (PDF, imagem) pedido como texto |
 | RSP-M011 | MCP `browser_actions`: digitar em campo de senha, código ou cartão é recusado; preencha você |
 | RSP-M012 | MCP: estado salvo inexistente, já existente sem `overwrite`, link simbólico, permissão aberta ou formato inválido |
+| RSP-I001 … I008 | painel (`raspador ui`): navegador ocupado, crawl já rodando, escrita desligada (use `--allow-write`), job de crawl inexistente, job num estado que não permite o pedido, erro inesperado no crawl, seletor do screenshot sem elemento, screenshot acima de 2 MB |
 | RSP-H\<status\> | o servidor respondeu HTTP 4xx/5xx |
 
 ## Limites conhecidos
