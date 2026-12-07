@@ -43,7 +43,9 @@ from urllib.parse import urlsplit, urlunsplit
 from raspador import __version__, erros, http
 from raspador import webui_crawl as wc
 from raspador._captura import JPEG_QUALITY, MAX_SCREENSHOT_BYTES, MAX_SCREENSHOT_HEIGHT
+from raspador._redact import mask_proxy
 from raspador._render import check_selector, render
+from raspador.egress import UPSTREAM_SCHEMES
 from raspador.policy import PolicyError, default_user_agent
 from raspador.webui_crawl import EntradaInvalida, Gerente, Recusa, validar_config
 
@@ -97,6 +99,24 @@ class Resposta:
     status: int
     headers: dict[str, str] = field(default_factory=dict)
     body: bytes = b""
+
+
+def checar_proxy(proxy: str) -> str:
+    """Proxy fixo do painel: `esquema://[usuário:senha@]host:porta`, com esquema que o HTTP e o proxy de saída do
+    navegador encadeiam. Fora disso, ValueError com a URL mascarada."""
+    try:
+        partes = urlsplit(proxy)
+        porta = partes.port
+    except ValueError:
+        partes, porta = None, None
+    if partes is None or partes.scheme.lower() not in UPSTREAM_SCHEMES or not partes.hostname or porta is None:
+        raise ValueError(
+            f"proxy inválido: {mask_proxy(proxy)}. Use http://, https://, socks5:// ou socks5h:// com host e porta, "
+            "ex.: socks5h://127.0.0.1:9050."
+        )
+    if partes.path not in ("", "/") or partes.query or partes.fragment:
+        raise ValueError(f"proxy inválido: {mask_proxy(proxy)}. Sem caminho, query ou fragmento depois da porta.")
+    return proxy
 
 
 def _browser_session() -> Any:
@@ -228,6 +248,7 @@ class Painel:
         allow_private: bool = False,
         allow_write: bool = False,
         crawl_dir: str | Path | None = None,
+        proxy: str | None = None,
     ) -> None:
         self.port = port
         self.token = token or secrets.token_urlsafe(32)
@@ -235,6 +256,9 @@ class Painel:
         self.allow_private = allow_private
         self.allow_write = allow_write
         self._crawl_dir = crawl_dir
+        # fixo da execução: a página não escolhe nem troca de proxy (trocar depois de um bloqueio seria evasão)
+        self.proxy = checar_proxy(proxy) if proxy else None
+        self._saida: dict[str, Any] = {"proxy": self.proxy} if self.proxy else {}
         self._gerente: Gerente | None = None
         self._gerente_lock = threading.Lock()
         self._historico: list[dict[str, Any]] = []
@@ -316,6 +340,7 @@ class Painel:
             "versao": __version__,
             "user_agent": default_user_agent(self.contact),
             "contact": self.contact,
+            "proxy": mask_proxy(self.proxy) if self.proxy else None,
             "allow_private": self.allow_private,
             "allow_write": self.allow_write,
             "crawl_base": str(self._crawl_dir) if self._crawl_dir else "diretório temporário desta execução",
@@ -465,16 +490,18 @@ class Painel:
                     return _ocupado()
                 try:
                     # public_target: o alvo é conferido de novo no IP que o proxy de saída vai usar (rebinding)
-                    with _browser_session()(self.contact, allow_private=self.allow_private, public_target=True) as b:
+                    with _browser_session()(
+                        self.contact, allow_private=self.allow_private, public_target=True, **self._saida
+                    ) as b:
                         page = b.fetch(url, timeout=timeout * 1000, **opcoes)
                 finally:
                     self._navegador.release()
             elif escrita is not None:
                 metodo, envio = escrita
                 enviar = http.post if metodo == "POST" else http.put
-                page = enviar(url, contact=self.contact, timeout=timeout, **envio)
+                page = enviar(url, contact=self.contact, timeout=timeout, **self._saida, **envio)
             else:
-                page = http.get(url, contact=self.contact, timeout=timeout)
+                page = http.get(url, contact=self.contact, timeout=timeout, **self._saida)
         except Exception as e:
             descrito = _descrever(e)
             if descrito is None:
@@ -581,7 +608,9 @@ class Painel:
             if not self._navegador.acquire(blocking=False):
                 return _ocupado()
             try:
-                with _browser_session()(self.contact, allow_private=self.allow_private, public_target=True) as b:
+                with _browser_session()(
+                    self.contact, allow_private=self.allow_private, public_target=True, **self._saida
+                ) as b:
                     page = b.fetch(url, **kw)
             finally:
                 self._navegador.release()
@@ -625,7 +654,7 @@ class Painel:
         """Criado no primeiro uso: abrir o painel não cria diretório."""
         with self._gerente_lock:
             if self._gerente is None:
-                self._gerente = Gerente(self.contact, self.allow_private, self._crawl_dir)
+                self._gerente = Gerente(self.contact, self.allow_private, self._crawl_dir, proxy=self.proxy)
             return self._gerente
 
     def _politica_crawl(self, cfg: wc.ConfigCrawl) -> dict[str, Any] | None:
@@ -772,6 +801,7 @@ def make_server(
     allow_private: bool = False,
     allow_write: bool = False,
     crawl_dir: str | Path | None = None,
+    proxy: str | None = None,
 ) -> _Servidor:
     """Servidor no loopback. Porta 0 escolhe uma livre; o painel é montado com a porta real."""
     srv = _Servidor(("127.0.0.1", port), _Handler)
@@ -781,6 +811,7 @@ def make_server(
         allow_private=allow_private,
         allow_write=allow_write,
         crawl_dir=crawl_dir,
+        proxy=proxy,
     )
     return srv
 

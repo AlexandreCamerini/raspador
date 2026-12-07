@@ -356,6 +356,11 @@ da página:
 - `--allow-write`: mostra o envio de POST e PUT (por padrão só GET; sem a flag a API responde `RSP-I003`);
 - `--crawl-dir DIR`: guarda checkpoints e itens em `DIR` (0700), para retomar um crawl depois de reiniciar o
   painel. Sem ela, ficam num diretório temporário desta execução.
+- `--proxy URL` (ou a variável `RASPADOR_PROXY`): leitura, screenshot e crawl saem por este proxy, fixo durante a
+  execução (`http://`, `https://`, `socks5://` ou `socks5h://`, com host e porta). O site vê o IP do proxy em vez
+  do seu, mas continua vendo o User-Agent `raspador/<versão>`, e robots.txt e bloqueios valem igual. A página não
+  tem campo para trocar de proxy, e o topo e a tela Ambiente mostram o proxy sem a credencial. Com senha, prefira
+  a variável: `RASPADOR_PROXY=socks5h://usuario:senha@host:1080 raspador ui`.
 
 Outras opções: `--port` (padrão: uma livre) e `--no-browser` (só mostra o endereço). Ctrl-C pausa o crawl ativo e
 encerra.
