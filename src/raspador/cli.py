@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json as jsonlib
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -472,6 +473,9 @@ def ui_cmd(
     from raspador import webui
 
     logging.getLogger("scrapling").setLevel(logging.WARNING)
+    if (proxy if proxy is not None else os.environ.get("RASPADOR_PROXY", "x")).strip() == "":
+        # RASPADOR_PROXY="" sairia direto sem aviso para quem espera o proxy: falha fechada
+        raise click.BadParameter("proxy vazio. Tire a variável RASPADOR_PROXY ou informe a URL.", param_hint="--proxy")
     if proxy:
         try:
             webui.checar_proxy(proxy)

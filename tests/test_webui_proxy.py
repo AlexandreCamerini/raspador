@@ -15,7 +15,7 @@ from raspador.webui import Painel, checar_proxy
 
 PORTA = 8765
 TOKEN = "t" * 43
-PROXY = "socks5h://usuario:segredo@127.0.0.1:9050"
+PROXY = "socks5h://usuario:segredo@127.0.0.1:1080"
 
 
 def _api(p: Painel, rota: str, dados=None):
@@ -32,7 +32,7 @@ class Pagina:
 
 @pytest.mark.parametrize(
     "proxy",
-    ["socks5h://127.0.0.1:9050", "socks5://h.exemplo:1080", "http://u:p@proxy.exemplo:8080", "https://p.exemplo:443"],
+    ["socks5h://127.0.0.1:1080", "socks5://h.exemplo:1080", "http://u:p@proxy.exemplo:8080", "https://p.exemplo:443"],
 )
 def test_checar_proxy_aceita_esquemas_encadeaveis(proxy):
     assert checar_proxy(proxy) == proxy
@@ -121,7 +121,7 @@ def test_pagina_nao_escolhe_proxy(monkeypatch):
 
 def test_info_mostra_proxy_sem_a_credencial():
     _, j, corpo = _api(Painel(port=PORTA, token=TOKEN, proxy=PROXY), "/api/info")
-    assert j["proxy"] == "socks5h://***@127.0.0.1:9050"
+    assert j["proxy"] == "socks5h://***@127.0.0.1:1080"
     assert b"segredo" not in corpo and b"usuario" not in corpo
 
 
@@ -169,3 +169,53 @@ def test_cli_ui_le_proxy_da_variavel(monkeypatch):
     monkeypatch.setattr(webui, "make_server", make_server)
     CliRunner(env={"RASPADOR_PROXY": PROXY}).invoke(main, ["ui", "--no-browser"])
     assert recebido["proxy"] == PROXY
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    ["http://h:8080\n", "http://u:p w@h:8080", 'http://u:"x@h:8080', "http://u:p<@h:80", "http://h:0"],
+)
+def test_checar_proxy_segue_a_regra_da_biblioteca(proxy):
+    with pytest.raises(ValueError, match="proxy inválido"):
+        checar_proxy(proxy)
+
+
+def test_cli_ui_recusa_variavel_de_proxy_vazia(monkeypatch):
+    monkeypatch.setattr(webui, "make_server", lambda **kw: pytest.fail("não devia abrir o painel"))
+    r = CliRunner(env={"RASPADOR_PROXY": ""}).invoke(main, ["ui", "--no-browser"])
+    assert r.exit_code == 2 and "proxy vazio" in r.output
+
+
+def test_impressao_egress_nao_guarda_senha_e_ignora_grafia():
+    a = wc.impressao_egress("http://u:segredo@Proxy.Exemplo:8080")
+    assert a.startswith("proxy:") and "segredo" not in a and "exemplo" not in a.lower()
+    assert a == wc.impressao_egress("HTTP://u:outra@proxy.exemplo:8080/")
+    assert a != wc.impressao_egress("http://u:segredo@outro.exemplo:8080")
+    assert wc.impressao_egress(None) == "direto"
+
+
+@pytest.mark.parametrize(("antes", "depois"), [(PROXY, None), (None, PROXY), (PROXY, "http://outro.exemplo:3128")])
+def test_retomar_por_outra_saida_e_recusado(tmp_path, antes, depois):
+    g1 = wc.Gerente(base=tmp_path, proxy=antes)
+    cfg = _job().cfg
+    job = wc.Job(id="a" * 12, cfg=cfg, dir=tmp_path / ("a" * 12), egress=wc.impressao_egress(antes))
+    job.dir.mkdir(mode=0o700)
+    job._salvar_meta()
+    assert b"segredo" not in (job.dir / "job.json").read_bytes()
+    (job.dir / "checkpoint.pkl").write_bytes(b"")  # checkpoint presente: volta como pausado
+    del g1
+    g2 = wc.Gerente(base=tmp_path, proxy=depois)
+    assert g2.jobs[job.id].status == "pausado"
+    with pytest.raises(wc.Recusa) as e:
+        g2.retomar(job.id)
+    assert "saída de rede" in str(e.value)
+
+
+def test_job_antigo_sem_egress_conta_como_direto(tmp_path):
+    job = wc.Job(id="b" * 12, cfg=_job().cfg, dir=tmp_path / ("b" * 12))
+    job.dir.mkdir(mode=0o700)
+    job._salvar_meta()
+    meta = json.loads((job.dir / "job.json").read_text())
+    del meta["egress"]
+    (job.dir / "job.json").write_text(json.dumps(meta))
+    assert wc.Gerente(base=tmp_path).jobs[job.id].egress == "direto"

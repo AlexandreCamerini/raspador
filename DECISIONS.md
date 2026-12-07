@@ -753,7 +753,10 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
   cabe na política; esconder do site o que a ferramenta é não cabe.
 - Limites deliberados: um proxy por execução, definido no comando. A página não escolhe nem troca de proxy, e não
   há pool nem rotação no painel: trocar de saída depois de um 403 ou 429 é evasão de bloqueio (mesmo motivo do
-  `RSP-P006` no spider). O User-Agent continua `raspador/<versão>`.
+  `RSP-P006` no spider). Como o spider só garante um egress por domínio dentro de um run, o job do crawl guarda
+  a impressão da saída e recusa ser retomado por outra (`RSP-I005`). O User-Agent continua `raspador/<versão>`. O painel fixa a URL, não o IP de saída: um
+  proxy que roda IP sozinho (Tor, pool residencial) contorna esse limite por fora, e a documentação diz para não
+  usar. Exemplos de proxy na ajuda e nos testes usam host genérico, nunca a porta do Tor.
 - Recusado no mesmo pedido: modo furtivo do Scrapling, numa interface única ou separada, e "anonimato" no sentido
   de trocar de IP e de identidade para o site não conseguir barrar. Quem tem autorização do site usa o Scrapling
   direto, fora do raspador.

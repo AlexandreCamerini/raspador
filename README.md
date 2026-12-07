@@ -359,7 +359,9 @@ da página:
 - `--proxy URL` (ou a variável `RASPADOR_PROXY`): leitura, screenshot e crawl saem por este proxy, fixo durante a
   execução (`http://`, `https://`, `socks5://` ou `socks5h://`, com host e porta). O site vê o IP do proxy em vez
   do seu, mas continua vendo o User-Agent `raspador/<versão>`, e robots.txt e bloqueios valem igual. A página não
-  tem campo para trocar de proxy, e o topo e a tela Ambiente mostram o proxy sem a credencial. Com senha, prefira
+  tem campo para trocar de proxy, e o topo e a tela Ambiente mostram o proxy sem a credencial. O painel fixa a URL
+  do proxy, não o IP de saída: use um proxy seu com IP estável, não Tor nem pool rotativo. O seu DNS ainda vê os
+  domínios, porque as guardas de rede resolvem cada host nesta máquina. Com senha, prefira
   a variável: `RASPADOR_PROXY=socks5h://usuario:senha@host:1080 raspador ui`.
 
 Outras opções: `--port` (padrão: uma livre) e `--no-browser` (só mostra o endereço). Ctrl-C pausa o crawl ativo e
@@ -402,7 +404,7 @@ recusado. Cookies e os demais headers seguem; o robots.txt continua valendo.
 | RSP-M001 … M009 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot ou do extract sem elemento, screenshot acima de 2 MB, corpo binário (PDF, imagem) pedido como texto |
 | RSP-M011 | MCP `browser_actions`: digitar em campo de senha, código ou cartão é recusado; preencha você |
 | RSP-M012 | MCP: estado salvo inexistente, já existente sem `overwrite`, link simbólico, permissão aberta ou formato inválido |
-| RSP-I001 … I008 | painel (`raspador ui`): navegador ocupado, crawl já rodando, escrita desligada (use `--allow-write`), job de crawl inexistente, job num estado que não permite o pedido, erro inesperado no crawl, seletor do screenshot sem elemento, screenshot acima de 2 MB |
+| RSP-I001 … I008 | painel (`raspador ui`): navegador ocupado, crawl já rodando, escrita desligada (use `--allow-write`), job de crawl inexistente, job num estado que não permite o pedido (ou retomado por outro proxy), erro inesperado no crawl, seletor do screenshot sem elemento, screenshot acima de 2 MB |
 | RSP-H\<status\> | o servidor respondeu HTTP 4xx/5xx |
 
 ## Limites conhecidos

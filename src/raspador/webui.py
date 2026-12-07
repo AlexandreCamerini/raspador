@@ -46,7 +46,7 @@ from raspador._captura import JPEG_QUALITY, MAX_SCREENSHOT_BYTES, MAX_SCREENSHOT
 from raspador._redact import mask_proxy
 from raspador._render import check_selector, render
 from raspador.egress import UPSTREAM_SCHEMES
-from raspador.policy import PolicyError, default_user_agent
+from raspador.policy import InvalidProxy, PolicyError, check_proxy, default_user_agent
 from raspador.webui_crawl import EntradaInvalida, Gerente, Recusa, validar_config
 
 log = logging.getLogger("raspador.webui")
@@ -112,10 +112,19 @@ def checar_proxy(proxy: str) -> str:
     if partes is None or partes.scheme.lower() not in UPSTREAM_SCHEMES or not partes.hostname or porta is None:
         raise ValueError(
             f"proxy inválido: {mask_proxy(proxy)}. Use http://, https://, socks5:// ou socks5h:// com host e porta, "
-            "ex.: socks5h://127.0.0.1:9050."
+            "ex.: socks5h://proxy.exemplo:1080."
         )
     if partes.path not in ("", "/") or partes.query or partes.fragment:
         raise ValueError(f"proxy inválido: {mask_proxy(proxy)}. Sem caminho, query ou fragmento depois da porta.")
+    if porta == 0:
+        raise ValueError(f"proxy inválido: {mask_proxy(proxy)}. Porta de 1 a 65535.")
+    try:
+        check_proxy(proxy)  # a regra da biblioteca: sem espaço ou controle, usuário e senha em percent-encoding
+    except InvalidProxy:
+        raise ValueError(
+            f"proxy inválido: {mask_proxy(proxy)}. Sem espaço nem quebra de linha; caracteres especiais no usuário "
+            "ou na senha vão em percent-encoding (ex.: %40 para @)."
+        ) from None
     return proxy
 
 
