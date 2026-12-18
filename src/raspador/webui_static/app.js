@@ -1519,6 +1519,7 @@
       ["Versão", r.versao],
       ["User-Agent efetivo", r.user_agent],
       ["Contato", r.contact || "sem contato (UA genérico)"],
+      ["Saída de rede", r.proxy ? `proxy ${r.proxy}: o site vê o IP do proxy, não o seu` : "direta: o site vê o seu IP"],
       ["Rede privada", r.allow_private ? "liberada" : "bloqueada"],
       ["Escrita (POST/PUT)", r.allow_write ? "ligada" : "desligada (só GET)"],
       ["Base do crawl", `${r.crawl_base}${r.crawl_persistente ? "" : ""}`],
@@ -1542,6 +1543,10 @@
     for (const k of Object.keys(LIM)) if (i.limites && i.limites[k] !== undefined) LIM[k] = i.limites[k];
     $("f-versao").textContent = "versão " + i.versao;
     $("f-contato").textContent = i.contact ? "contato " + i.contact : "sem contato: UA genérico";
+    $("f-saida").textContent = i.proxy ? "saída: proxy " + i.proxy : "saída: direta";
+    $("f-saida").title = i.proxy
+      ? "Leitura, screenshot e crawl saem por este proxy, fixo nesta execução. O site vê o IP do proxy e o User-Agent do raspador."
+      : "Sem proxy: o site vê o IP desta máquina. Para usar um, abra o painel com raspador ui --proxy.";
     const rede = $("chip-rede"), esc = $("chip-escrita");
     rede.textContent = "rede privada: " + (i.allow_private ? "liberada" : "bloqueada");
     esc.textContent = "escrita: " + (i.allow_write ? "ligada" : "desligada");

@@ -70,7 +70,7 @@ def test_crawl_excecao_inesperada_log_sem_segredo(monkeypatch, tmp_path, caplog)
     cfg = wc.validar_config({"url": "https://example.com/"})
     job = wc.Job(id="a" * 12, cfg=cfg, dir=tmp_path)
     ger = object.__new__(wc.Gerente)
-    ger.contact, ger.allow_private = None, True
+    ger.contact, ger.allow_private, ger.proxy = None, True, None
     with caplog.at_level(logging.ERROR, logger="raspador.webui"):
         asyncio.run(wc.Gerente._crawl(ger, job))
     assert job.status == "erro"

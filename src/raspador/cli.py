@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json as jsonlib
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -14,7 +15,7 @@ from typing import Any
 import click
 
 from raspador import _ui, erros, http
-from raspador._redact import redact
+from raspador._redact import mask_proxy, redact
 from raspador._render import Format, check_selector, format_for_path, render
 from raspador.policy import PolicyError
 
@@ -446,9 +447,22 @@ def shell_cmd(contact: str | None) -> None:
     type=click.Path(file_okay=False),
     help="Diretório para os checkpoints e itens dos crawls (padrão: temporário, apagado ao encerrar).",
 )
+@click.option(
+    "--proxy",
+    envvar="RASPADOR_PROXY",
+    help="Proxy fixo para todas as requisições do painel (leitura, screenshot e crawl): 'socks5h://host:porta' ou "
+    "'http://host:porta'. Esconde o seu IP, não a identidade do raspador. Com credencial, prefira a variável "
+    "RASPADOR_PROXY.",
+)
 @click.option("--no-browser", is_flag=True, help="Não abre o navegador; só mostra o endereço.")
 def ui_cmd(
-    port: int, contact: str | None, allow_private: bool, allow_write: bool, crawl_dir: str | None, no_browser: bool
+    port: int,
+    contact: str | None,
+    allow_private: bool,
+    allow_write: bool,
+    crawl_dir: str | None,
+    proxy: str | None,
+    no_browser: bool,
 ) -> None:
     """Painel local no navegador: ler páginas, screenshot, crawl com checkpoint, histórico e política do spider.
 
@@ -459,9 +473,22 @@ def ui_cmd(
     from raspador import webui
 
     logging.getLogger("scrapling").setLevel(logging.WARNING)
+    if (proxy if proxy is not None else os.environ.get("RASPADOR_PROXY", "x")).strip() == "":
+        # RASPADOR_PROXY="" sairia direto sem aviso para quem espera o proxy: falha fechada
+        raise click.BadParameter("proxy vazio. Tire a variável RASPADOR_PROXY ou informe a URL.", param_hint="--proxy")
+    if proxy:
+        try:
+            webui.checar_proxy(proxy)
+        except ValueError as e:
+            raise click.BadParameter(str(e), param_hint="--proxy") from None
     try:
         srv = webui.make_server(
-            port=port, contact=contact, allow_private=allow_private, allow_write=allow_write, crawl_dir=crawl_dir
+            port=port,
+            contact=contact,
+            allow_private=allow_private,
+            allow_write=allow_write,
+            crawl_dir=crawl_dir,
+            proxy=proxy,
         )
     except OSError as e:
         click.echo(f"não foi possível abrir a porta {port} em 127.0.0.1 ({e.strerror or e}).", err=True)
@@ -473,6 +500,11 @@ def ui_cmd(
         click.echo("Aviso: --allow-private ligado; o painel aceita URLs em localhost e rede privada.", err=True)
     if allow_write:
         click.echo("Aviso: --allow-write ligado; o painel pode enviar POST e PUT a sites.", err=True)
+    if srv.painel.proxy:
+        click.echo(
+            f"Saída pelo proxy {mask_proxy(srv.painel.proxy)}: o site vê o IP do proxy e o User-Agent do raspador.",
+            err=True,
+        )
     if not no_browser:
         webbrowser.open(url)
     try:
