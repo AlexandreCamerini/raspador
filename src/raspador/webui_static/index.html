@@ -28,6 +28,7 @@
   <aside class="lateral">
     <nav id="nav" aria-label="Principal">
       <a id="nav-ler" href="#/ler" data-rota="ler"><span>Ler página</span><kbd>g l</kbd></a>
+      <a id="nav-pesquisa" href="#/pesquisa" data-rota="pesquisa"><span>Pesquisar tema</span><kbd>g t</kbd></a>
       <a id="nav-crawl" href="#/crawl" data-rota="crawl"><span>Crawl</span><span id="nav-crawl-badge" class="selo-nav" hidden></span><kbd>g c</kbd></a>
       <a id="nav-historico" href="#/historico" data-rota="historico"><span>Histórico</span><kbd>g h</kbd></a>
       <a id="nav-politica" href="#/politica" data-rota="politica"><span>Política do spider</span><kbd>g p</kbd></a>
@@ -357,6 +358,102 @@
     </section>
 
     <!-- ================= HISTÓRICO ================= -->
+    <!-- ================= PESQUISA ================= -->
+    <section id="tela-pesquisa" class="tela" aria-labelledby="h-pesq" hidden>
+      <h1 id="h-pesq" tabindex="-1">Pesquisar tema</h1>
+      <div class="guia">
+        <p><strong>Como funciona:</strong> você descreve um assunto; a Brave Search API devolve as páginas que falam dele e o raspador lê cada uma como em <em>Ler página</em>, respeitando o robots.txt de cada site. Página que nega ou bloqueia fica de fora, sem contorno. Cada busca gasta cota da sua chave da Brave.</p>
+      </div>
+      <div id="pq-sem-chave" hidden></div>
+      <div class="duas">
+        <form id="form-pesquisa" class="cartao" novalidate>
+          <div class="campo">
+            <label for="pq-consulta">Tema</label>
+            <input id="pq-consulta" type="search" required maxlength="400" placeholder="energia solar no Brasil" autocomplete="off" aria-describedby="pq-consulta-msg">
+            <span id="pq-consulta-msg" class="dica">Palavras como você digitaria num buscador. Até 400 caracteres.</span>
+          </div>
+          <div class="grade2">
+            <div class="campo">
+              <label for="pq-limite">Resultados</label>
+              <input id="pq-limite" type="number" min="1" max="50" step="1" value="10" inputmode="numeric">
+              <span class="dica">De 1 a 50. Cada 20 gastam uma consulta da API.</span>
+            </div>
+            <div class="campo">
+              <label for="pq-dominio">Máx. por site</label>
+              <input id="pq-dominio" type="number" min="0" max="50" step="1" value="2" inputmode="numeric">
+              <span class="dica">Quantas páginas do mesmo site. 0 = sem teto.</span>
+            </div>
+            <div class="campo">
+              <label for="pq-pais">País <span class="opcional">opcional</span></label>
+              <input id="pq-pais" class="mono" type="text" maxlength="3" placeholder="BR" autocomplete="off" spellcheck="false">
+              <span class="dica">Duas letras, ex.: BR, PT, US.</span>
+            </div>
+            <div class="campo">
+              <label for="pq-idioma">Idioma <span class="opcional">opcional</span></label>
+              <input id="pq-idioma" class="mono" type="text" maxlength="9" placeholder="pt-br" autocomplete="off" spellcheck="false">
+              <span class="dica">Ex.: pt-br, pt-pt, en.</span>
+            </div>
+            <div class="campo">
+              <label for="pq-recencia">Recência</label>
+              <select id="pq-recencia">
+                <option value="">Qualquer data</option>
+                <option value="dia">Último dia</option>
+                <option value="semana">Última semana</option>
+                <option value="mes">Último mês</option>
+                <option value="ano">Último ano</option>
+              </select>
+            </div>
+            <div class="campo">
+              <label for="pq-motor">Leitura</label>
+              <select id="pq-motor">
+                <option value="http">HTTP</option>
+                <option value="navegador">Navegador (Chromium)</option>
+              </select>
+              <span class="dica">Navegador só se as páginas dependem de JavaScript; é mais lento.</span>
+            </div>
+          </div>
+          <div class="acoes">
+            <button type="submit" id="pq-enviar" class="primario acao">Pesquisar</button>
+            <button type="button" id="pq-limpar" class="secundario">Limpar</button>
+          </div>
+        </form>
+
+        <div id="pq-res" class="resultado" aria-live="off">
+          <div id="pq-vazio" class="cartao vazio">
+            <p class="vazio-ic" aria-hidden="true">⌕</p>
+            <p><strong>Nenhuma pesquisa ainda.</strong></p>
+            <ol class="passos">
+              <li>Escreva o tema e pressione <strong>Pesquisar</strong>: aparece a lista de páginas, sem ler nada ainda.</li>
+              <li>Desmarque o que não interessa.</li>
+              <li>Pressione <strong>Ler marcadas</strong>: uma página por vez, com intervalo entre elas.</li>
+            </ol>
+          </div>
+          <div id="pq-carregando" class="cartao" hidden aria-busy="true">
+            <p class="muted">Pesquisando…</p>
+            <div class="esqueleto" aria-hidden="true"><span></span><span></span><span></span></div>
+          </div>
+          <div id="pq-erro" hidden></div>
+          <div id="pq-ok" class="cartao" hidden>
+            <h2 id="pq-cab-t" class="h-res" tabindex="-1">Resultados</h2>
+            <p id="pq-frase" class="leitura"></p>
+            <div class="barra">
+              <div class="barra-acoes">
+                <button type="button" id="pq-ler" class="primario acao">Ler marcadas</button>
+                <button type="button" id="pq-parar" class="secundario" hidden>Parar</button>
+                <label class="check"><input id="pq-todas" type="checkbox" checked> Marcar todas</label>
+              </div>
+              <div class="barra-acoes">
+                <button type="button" id="pq-md" class="secundario">Baixar Markdown</button>
+                <button type="button" id="pq-jsonl" class="secundario">Baixar JSONL</button>
+              </div>
+            </div>
+            <p id="pq-prog" class="dica" role="status"></p>
+            <ol id="pq-lista" class="pq-lista"></ol>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="tela-historico" class="tela" aria-labelledby="h-hist" hidden>
       <h1 id="h-hist" tabindex="-1">Histórico</h1>
       <p class="guia">Tudo o que você leu, capturou ou rodou nesta execução do painel, com resultado e tempo. Fica só na memória: some quando o painel é encerrado.</p>
@@ -370,6 +467,7 @@
                 <option value="enviar">Enviar</option>
                 <option value="captura">Captura</option>
                 <option value="crawl">Crawl</option>
+                <option value="pesquisa">Pesquisa</option>
               </select>
             </label>
             <label class="check"><input id="h-erros" type="checkbox"> Só erros</label>

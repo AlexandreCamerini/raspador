@@ -786,3 +786,35 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
   Se a URL inicial foi lida e só um link posterior teve robots inalcançável, o crawl segue "concluído" e o evento
   fica na lista.
 - Não muda: robots inalcançável continua fechando o site (fail closed); nenhuma página é buscada.
+
+## 2026-12-18: Pesquisa por tema (`raspador tema`, MCP `search_web`, tela do painel)
+
+- Contexto: o raspador só lia URLs dadas. Para "raspar por tema" faltava a etapa de descoberta. Raspar a página de
+  resultados de um buscador não serve: o robots.txt do Google nega `/search` e contornar isso é evasão.
+- Decisão: descoberta pela Brave Search API (API oficial, chave própria do usuário), leitura pelo caminho de sempre.
+  Módulo `busca.py` com `buscar` (consulta) e `ler`/`ler_todos` (cada resultado via `http.get` ou navegador, com
+  robots.txt, guarda de endereço interno, limite de tamanho e o sanitizador do MCP). CLI `raspador tema`, ferramenta
+  MCP `search_web` (só busca; o modelo lê com `make_request`) e tela "Pesquisar tema" no painel (rota
+  `/api/pesquisa` só busca; a leitura volta por `/api/ler`).
+- A chamada à API não passa pelo robots.txt: é um contrato com chave, não raspagem. Em troca, host fixo, sem seguir
+  redirect, `retries=1` (cada tentativa gasta cota), User-Agent do raspador e o mesmo proxy fixo das leituras.
+- Chave só do ambiente (`RASPADOR_SEARCH_KEY`): sem opção de CLI (histórico do shell, `ps`), sem campo no painel,
+  sem parâmetro no MCP. O `/api/info` diz só se ela existe. Mensagem de erro da API passa por redação e troca a chave
+  por `***` se a API a ecoar.
+- Limites contra varredura em massa: até 50 resultados por consulta, até 10 chamadas por consulta (o `offset` da
+  API vai de 0 a 9), parada quando `query.more_results_available` é falso (página incompleta só encerra se o campo
+  faltar: `count` é máximo, não promessa), teto por domínio (padrão 2 na CLI e no painel), intervalo entre
+  leituras (padrão 1 s, mínimo 0,5 s na CLI; 1 s fixo no painel), HTTP 429 da API sem nova tentativa (`RSP-S004`),
+  e no MCP uma consulta à API por chamada de `search_web` e um teto de 50 por execução do servidor (validação e chave
+  ausente não contam), contra página que induza o modelo a gastar a cota em laço.
+- Painel: a leitura dos resultados manda `terceiros: true` ao `/api/ler`, que então aplica a guarda de endereço
+  interno mesmo com `--allow-private` (a URL veio do índice, não do usuário). Navegador ocupado (`RSP-I001`)
+  interrompe a fila em vez de marcar o resto como falha.
+- Códigos novos `RSP-S001` a `RSP-S005` (prefixo S de "search"), descritos em `erros.descrever` como os demais.
+- Alternativas descartadas: Google Programmable Search (exige conta Google e um mecanismo de busca configurado),
+  Tavily/Exa (voltados a LLM, menos neutros como índice), SerpAPI e afins (raspam o Google por trás: evasão
+  terceirizada).
+- Limite conhecido: o raspador não sabe o plano do usuário na Brave; os termos sobre armazenar resultados ficam com
+  ele (o README avisa). Sem teste contra a API real nesta sessão (não havia chave); o contrato testado é o da
+  documentação pública da Brave (`X-Subscription-Token`, `count` até 20, `offset` até 9, `web.results`,
+  `query.more_results_available`, `X-RateLimit-Reset`).

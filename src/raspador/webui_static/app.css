@@ -303,3 +303,19 @@ button.mini { padding: 4px 10px; font-size: 13px; }
 .md-tab td { border: 1px solid var(--border); padding: 4px 10px; vertical-align: top; }
 .md-tab tr:nth-child(odd) td { background: var(--surface-2); }
 .previa hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
+
+/* Pesquisar tema */
+.pq-lista { list-style: none; margin: 8px 0 0; padding: 0; }
+.pq-item { border-top: 1px solid var(--border); padding: 12px 0; min-width: 0; }
+.pq-item:first-child { border-top: 0; }
+.pq-topo { display: flex; gap: 10px; align-items: flex-start; }
+.pq-topo input[type="checkbox"] { margin-top: 3px; flex: none; }
+.pq-tit { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.pq-tit .dica { font-weight: 400; margin: 2px 0 0; }
+.pq-pos { color: var(--muted); font-weight: 400; }
+.pq-estado { flex: none; }
+.pq-item > .dica { margin: 6px 0 6px 26px; }
+.pq-item > .barra-acoes { margin-left: 26px; }
+.pq-item details { margin: 8px 0 0 26px; }
+.pq-item summary { cursor: pointer; }
+.pq-item .previa { max-height: 420px; overflow: auto; margin-top: 8px; }

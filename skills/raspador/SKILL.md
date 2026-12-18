@@ -20,10 +20,14 @@ site. Não há contorno de bloqueio: um erro de política ou de robots é a resp
 
 ## MCP (preferido quando disponível)
 
-Ferramentas: `make_request`, `open_request_session`, `session_make_request`, `browser_open`, `browser_fetch`,
+Ferramentas: `search_web`, `make_request`, `open_request_session`, `session_make_request`, `browser_open`, `browser_fetch`,
 `browser_screenshot`, `browser_extract`, `browser_actions`, `browser_save_state`, `browser_load_state`,
 `browser_network_requests`, `browser_network_request`, `list_sessions`, `close_session`.
 
+- Só o tema, sem o site: `search_web` com a consulta (e `country`/`search_lang` se fizer sentido) devolve título,
+  URL e resumo; depois leia só as URLs que interessam com `make_request`. Cada busca gasta cota paga da chave do
+  usuário: não repita a mesma consulta nem busque em laço. `RSP-S001` é chave ausente (o usuário configura
+  `RASPADOR_SEARCH_KEY`); `RSP-S004` é limite de cota, sem nova tentativa.
 - Página estática: `make_request` com `format="markdown"` e, se der, `css_selector` para trazer só o trecho útil.
 - Página montada por JavaScript: `browser_open`, depois `browser_fetch` (ou `browser_extract` para a árvore de
   acessibilidade com papéis e nomes). Feche com `close_session` no fim.
@@ -49,6 +53,7 @@ Ferramentas: `make_request`, `open_request_session`, `session_make_request`, `br
 raspador ler https://exemplo.com.br/ -s "article h2"      # Markdown na tela, só o trecho do seletor
 raspador ler https://exemplo.com.br/app --js -o app.md     # página montada por JavaScript, gravada em arquivo
 raspador get https://exemplo.com.br/noticia noticia.md --contact mailto:voce@exemplo.com --report json
+raspador tema "energia solar no Brasil" --pais BR -o solar.jsonl   # busca na Brave e lê cada resultado
 ```
 
 Saída: 0 ok, 2 uso errado, 3 política, 4 seletor sem resultado, 5 rede, 6 bloqueado (robots ou 401/403/407/429).
