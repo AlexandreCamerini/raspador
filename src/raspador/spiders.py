@@ -329,6 +329,7 @@ class GuardedSessionManager(SessionManager):
             self._spider._audit.record(
                 "robots_unavailable", url=url, domain=_host(url), code=RobotsUnavailable.code, reason=reason
             )
+            self._spider.on_robots_unavailable(url, reason)
         else:
             self._spider._audit.record("robots_denied", url=url, domain=_host(url))
 
@@ -553,6 +554,12 @@ class Spider(_UpstreamSpider):
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         check_spider_class(cls)
+
+    def on_robots_unavailable(self, url: str, reason: str) -> None:
+        """Gancho: o robots.txt de `url` não pôde ser lido (rede, proxy, 5xx) e o site ficou fechado (RSP-R002).
+
+        O engine do upstream conta isso em `robots_disallowed_count`, igual a um Disallow; quem precisa distinguir
+        (o painel) sobrescreve. Não buscar a página continua valendo, o gancho só informa."""
 
     def __init__(self, crawldir: str | Path | None = None, interval: float = 300.0) -> None:
         if crawldir is not None:

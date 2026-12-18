@@ -465,6 +465,21 @@ def test_crawl_robots_negado_e_pulado_e_contado(site, rapido):
     assert job["stats"]["robots_disallowed_count"] == 1
 
 
+def test_crawl_robots_inalcancavel_falha_e_nao_conta_como_negado(site, rapido):
+    from curl_cffi import CurlError
+
+    fake = site({"https://ex.com/robots.txt": CurlError("Could not resolve host"), "https://ex.com/": _pagina("x")})
+    p = _painel()
+    _, j = _api(p, "/api/crawl/iniciar", CFG)
+    job = _esperar(p, j["job"]["id"])
+    assert "https://ex.com/" not in fake.urls()  # fail closed: nenhuma página buscada
+    assert job["status"] == "erro" and job["paginas"] == 0
+    assert job["stats"]["robots_disallowed_count"] == 0
+    assert job["stats"]["robots_unavailable_count"] == 1
+    e = job["lista_erros"][0]
+    assert e["code"] == "RSP-R002" and "robots.txt" in e["message"] and "rede" in e["hint"]
+
+
 def test_crawl_429_nao_tenta_outra_identidade(site, rapido):
     paginas = _site_paginado(2)
     paginas["https://ex.com/p1"] = (429, "devagar", {"Retry-After": "9999"})

@@ -39,6 +39,7 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 from raspador import erros, http
 from raspador._render import check_selector
 from raspador.crawldir import secure_crawldir
+from raspador.robots import RobotsUnavailable
 
 log = logging.getLogger("raspador.webui")
 
@@ -258,6 +259,7 @@ class Job:
     allow_private: bool = False  # com que liberação o job foi criado (o checkpoint guarda requests já checados)
     erros: list[dict[str, Any]] = field(default_factory=list)
     recusados: int = 0
+    robots_inacessiveis: int = 0  # robots.txt não lido (rede, proxy, 5xx): site fechado, mas o site não negou nada
     ultima_url: str | None = None
     stats: dict[str, int] = field(default_factory=dict)
     pedido: Literal["pausar", "cancelar"] | None = None
@@ -269,8 +271,9 @@ class Job:
 
     def erro(self, f: erros.Falha, url: str | None = None) -> None:
         with self.lock:
-            if len(self.erros) < MAX_ERROS:
-                self.erros.append({"code": f.code, "message": f.message, "hint": f.hint, "url": url})
+            novo = {"code": f.code, "message": f.message, "hint": f.hint, "url": url}
+            if len(self.erros) < MAX_ERROS and novo not in self.erros:
+                self.erros.append(novo)
 
     def resumo(self) -> dict[str, Any]:
         with self.lock:
@@ -393,6 +396,13 @@ def _classe_spider(job: Job, contact: str | None, allow_private: bool) -> type:
         else:
             log.warning("erro inesperado no crawl do painel: %r", error)
 
+    def on_robots_unavailable(self: Any, url: str, reason: str) -> None:
+        with job.lock:
+            job.robots_inacessiveis += 1
+        f = erros.descrever(RobotsUnavailable(url, reason), "ui")
+        if f is not None:
+            job.erro(f, url)
+
     async def on_start(self: Any, resuming: bool = False) -> None:
         await Spider.on_start(self, resuming=resuming)
         # o engine zera o pedido de pausa no começo do crawl(): uma pausa pedida antes disso se perderia
@@ -415,6 +425,7 @@ def _classe_spider(job: Job, contact: str | None, allow_private: bool) -> type:
         "crawl_strategy": cfg.crawl_strategy,
         "parse": parse,
         "on_error": on_error,
+        "on_robots_unavailable": on_robots_unavailable,
         "on_start": on_start,
         "on_close": on_close,
     }
@@ -443,6 +454,10 @@ def _copiar_stats(job: Job, spider: Any) -> None:
         s = spider.stats
         with job.lock:
             job.stats = {k: int(getattr(s, k, 0) or 0) for k in _STATS}
+            # o engine conta robots ilegível como negado; aqui os dois ficam separados (um é do site, o outro é rede)
+            inacessiveis = min(job.robots_inacessiveis, job.stats["robots_disallowed_count"])
+            job.stats["robots_disallowed_count"] -= inacessiveis
+            job.stats["robots_unavailable_count"] = inacessiveis
 
 
 class Gerente:
@@ -613,6 +628,12 @@ class Gerente:
                 final = "pausado"
             elif pedido == "cancelar":
                 final = "cancelado"
+            else:
+                with job.lock:
+                    sem_robots = job.paginas == 0 and job.robots_inacessiveis > 0
+                if sem_robots:
+                    # nada foi buscado porque o robots.txt não veio: é falha de rede, não crawl concluído
+                    final = "erro"
         except asyncio.CancelledError:
             final = "cancelado"
             with job.lock:

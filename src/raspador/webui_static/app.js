@@ -1184,7 +1184,7 @@
     if (estado === "cancelado") av.append(caixa("aviso", "Crawl cancelado", "Os itens já coletados continuam disponíveis para exportar."));
     if (estado === "erro") {
       const e = (j.lista_erros || [])[0];
-      av.append(caixa("erro", "Crawl falhou", e ? `${e.code || ""} ${e.message || ""}`.trim() : "Veja os eventos."));
+      av.append(caixa("erro", "Crawl falhou", e ? `${e.code || ""} ${e.message || ""}${e.hint ? " " + e.hint : ""}`.trim() : "Veja os eventos."));
     }
     // eventos: últimos 50
     const evs = ((j && j.lista_erros) || []).slice(-50).reverse();

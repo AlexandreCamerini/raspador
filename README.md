@@ -388,7 +388,7 @@ recusado. Cookies e os demais headers seguem; o robots.txt continua valendo.
 | RSP-P010 | regra do ProxyPool (esquema, TLS, credencial do site na sessão do pool) |
 | RSP-P011 | `crawl_strategy` diferente de `"bfs"` ou `"dfs"` |
 | RSP-R001 | o robots.txt nega a URL |
-| RSP-R002 | o robots.txt não pôde ser lido (rede, proxy ou 5xx); o site fica fechado por 5 min |
+| RSP-R002 | o robots.txt não pôde ser lido (rede, proxy ou 5xx); o site fica fechado por 5 min. No painel, crawl que não leu o robots.txt da URL inicial termina em "falhou" (não em "concluído") e não entra em "robots negado" |
 | RSP-U001 / U002 / U003 | URL, seletor CSS ou proxy inválido |
 | RSP-N001 / N002 / N003 | falha de rede, redirect para endereço interno, resposta maior que o limite (20 MiB) |
 | RSP-B001 / B002 | o Chromium não abriu, ou a página não carregou |
