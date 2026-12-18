@@ -743,6 +743,35 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
 - Fora deste lote: reaproveitar `browser_actions` e o save/load de estado do PR 16 no painel, e linha "Chromium
   instalado" no Ambiente.
 
+## 2026-12-07: Proxy fixo no painel (`raspador ui --proxy`)
+
+- O que mudou: `raspador ui` ganhou `--proxy` (e lê `RASPADOR_PROXY`, como `get` e `fetch`). O proxy é validado
+  ao abrir o painel (`webui.checar_proxy`) e repassado a `http.get`/`post`/`put`, à `BrowserSession` (que encadeia
+  no proxy de saída) e à sessão do spider do crawl (`spider_session(proxy=...)`). `/api/info` devolve o proxy
+  mascarado, e o painel o mostra na barra do topo e na tela Ambiente.
+- Por quê: o dono pediu para não expor o IP da própria máquina ao ler sites pelo painel. Privacidade de quem usa
+  cabe na política; esconder do site o que a ferramenta é não cabe.
+- Limites deliberados: um proxy por execução, definido no comando. A página não escolhe nem troca de proxy, e não
+  há pool nem rotação no painel: trocar de saída depois de um 403 ou 429 é evasão de bloqueio (mesmo motivo do
+  `RSP-P006` no spider). Como o spider só garante um egress por domínio dentro de um run, o job do crawl guarda
+  a impressão da saída e recusa ser retomado por outra (`RSP-I005`). O User-Agent continua `raspador/<versão>`. O painel fixa a URL, não o IP de saída: um
+  proxy que roda IP sozinho (Tor, pool residencial) contorna esse limite por fora, e a documentação diz para não
+  usar. Exemplos de proxy na ajuda e nos testes usam host genérico, nunca a porta do Tor.
+- Recusado no mesmo pedido: modo furtivo do Scrapling, numa interface única ou separada, e "anonimato" no sentido
+  de trocar de IP e de identidade para o site não conseguir barrar. Quem tem autorização do site usa o Scrapling
+  direto, fora do raspador.
+
+## 2026-12-18: Redação do traceback nos logs
+- Problema: `log.exception` (painel em `webui.py`, crawl em `webui_crawl.py`, duas vezes) gravava o traceback sem
+  redação. A mensagem do log já passava por `redact` na fábrica de registros (`install_log_redaction`), mas o
+  `exc_info` não: a mensagem da exceção pode trazer `https://usuario:senha@host` ou URL de proxy com credencial.
+- Decisão: a mesma fábrica formata o `exc_info` dos registros `scrapling*`/`raspador*` e guarda o texto redigido em
+  `record.exc_text`, que o `Formatter` reaproveita. Um ponto só, sem editar cada `log.exception`; tipo da exceção e
+  pilha continuam. O `%r` de exceção em `on_error` já era coberto pela mensagem. Não há outro `exc_info`,
+  `format_exc` ou `.exception(` em `src/`.
+- Custo e limite: formata o traceback por registro com exceção (raro). Handler que formata `exc_info` sozinho
+  (JSON, Sentry) escapa; a regex não cobre senha com `/`, `?` ou `#` crus. Teste: `tests/test_redact_traceback.py`.
+
 ## 2026-12-18: crawl do painel separa robots.txt inalcançável de robots negado
 
 - Contexto: com o robots.txt da URL inicial fora do ar (DNS, conexão recusada, timeout, proxy), o crawl do painel
