@@ -211,3 +211,19 @@ proxy; `%` no host é RSP-U001; `allowed_domains` comparado na forma canônica; 
 
 Casos no plano: 42 de fluxo + 3 manuais. Dos 42: 40 rodados e passando, 1 n/a (F13, shell não construído), 1 skip (F14, sem Scrapy). Manuais: 3 pass (C3 fechado em `2b5ca1d`). Bugs: S1 2, S2 5, S3 3, S4 1 (BUG-006 a 011 achados no /replica-diff e nas revisões);
 todos corrigidos com o teste vermelho antes. Nenhum S1 aberto.
+
+### BUG-012: crawl do painel terminava "concluído" e contava robots inalcançável como robots negado
+
+- Severity: S3 (diagnóstico enganoso; a política estava certa)
+- Flow / case: painel, Crawl com robots.txt da URL inicial fora do ar (DNS, conexão recusada, timeout), com e sem proxy
+- Build: `728e932`
+
+Passos
+1. `raspador ui`, Crawl numa URL cujo robots.txt não responde.
+
+Expected: falha de rede visível (RSP-R002), job em "falhou", contador de robots negado em 0.
+Actual: job "concluído" com 0 páginas e `robots_disallowed_count` = 1: o engine do upstream conta qualquer
+`can_fetch` falso como negado, e o painel só lia os contadores.
+Evidence: tests/test_webui_v2.py::test_crawl_robots_inalcancavel_falha_e_nao_conta_como_negado.
+Suspected cause: o painel não usava o motivo que `RaspadorRobots` já guardava (`failure_for`).
+Status: fixed (gancho `Spider.on_robots_unavailable`; painel separa `robots_unavailable_count`, registra RSP-R002 e termina em erro quando nada foi buscado). A página continua sem ser buscada.

@@ -771,3 +771,18 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
   `format_exc` ou `.exception(` em `src/`.
 - Custo e limite: formata o traceback por registro com exceção (raro). Handler que formata `exc_info` sozinho
   (JSON, Sentry) escapa; a regex não cobre senha com `/`, `?` ou `#` crus. Teste: `tests/test_redact_traceback.py`.
+
+## 2026-12-18: crawl do painel separa robots.txt inalcançável de robots negado
+
+- Contexto: com o robots.txt da URL inicial fora do ar (DNS, conexão recusada, timeout, proxy), o crawl do painel
+  terminava "concluído", com 0 páginas, e o engine do upstream contava a falha em `robots_disallowed_count`: o
+  usuário lia "o site bloqueou" quando a rede caiu. A biblioteca já distinguia (RSP-R002, auditoria
+  `robots_unavailable`); a perda estava só no painel, que lê os contadores do engine.
+- Decisão: gancho `Spider.on_robots_unavailable(url, reason)` (noop por padrão, chamado junto da auditoria); o painel
+  o usa para registrar RSP-R002 nos eventos, contar `robots_unavailable_count` à parte e descontar de
+  `robots_disallowed_count`. Crawl com 0 páginas e algum robots inalcançável termina em `erro` ("falhou"), com a
+  dica de rede. Sem código novo; CLI e MCP não mudam.
+- Premissa: "0 páginas + robots inalcançável" basta para dizer que a URL inicial não foi buscada por causa da rede.
+  Se a URL inicial foi lida e só um link posterior teve robots inalcançável, o crawl segue "concluído" e o evento
+  fica na lista.
+- Não muda: robots inalcançável continua fechando o site (fail closed); nenhuma página é buscada.
