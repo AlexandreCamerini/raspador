@@ -742,3 +742,14 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
   manter em sincronia com a validação.
 - Fora deste lote: reaproveitar `browser_actions` e o save/load de estado do PR 16 no painel, e linha "Chromium
   instalado" no Ambiente.
+
+## 2026-12-18: Redação do traceback nos logs
+- Problema: `log.exception` (painel em `webui.py`, crawl em `webui_crawl.py`, duas vezes) gravava o traceback sem
+  redação. A mensagem do log já passava por `redact` na fábrica de registros (`install_log_redaction`), mas o
+  `exc_info` não: a mensagem da exceção pode trazer `https://usuario:senha@host` ou URL de proxy com credencial.
+- Decisão: a mesma fábrica formata o `exc_info` dos registros `scrapling*`/`raspador*` e guarda o texto redigido em
+  `record.exc_text`, que o `Formatter` reaproveita. Um ponto só, sem editar cada `log.exception`; tipo da exceção e
+  pilha continuam. O `%r` de exceção em `on_error` já era coberto pela mensagem. Não há outro `exc_info`,
+  `format_exc` ou `.exception(` em `src/`.
+- Custo e limite: formata o traceback por registro com exceção (raro). Handler que formata `exc_info` sozinho
+  (JSON, Sentry) escapa; a regex não cobre senha com `/`, `?` ou `#` crus. Teste: `tests/test_redact_traceback.py`.
