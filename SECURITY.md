@@ -50,6 +50,9 @@ Cada item foi conferido no código e, quando possível, por teste automatizado.
   dão `RSP-P002` ou `RSP-P003`. O User-Agent é sempre `raspador/<versão>`.
 - **Credenciais de proxy mascaradas** em erros, logs do `scrapling` e do `raspador`, auditoria, estatísticas e
   metadados do checkpoint. Na CLI, use `RASPADOR_PROXY` em vez de `--proxy` para a senha não aparecer no `ps`.
+  O traceback de `log.exception` também passa por `redact` (pilha e tipo ficam). Limite: handler próprio que formata
+  `exc_info` sem o `Formatter` do `logging` (JSON, Sentry) não é coberto; e o regex não pega senha com `/`, `?` ou
+  `#` crus (ali só `mask_proxy` vale, e traceback é texto livre).
 - **`Authorization` e cookies retirados** quando um redirect leva para outro host.
 - **Saída controlada.** Variáveis `HTTPS_PROXY` e `NO_PROXY` do ambiente não desviam o tráfego. Só `http` e `https`
   são aceitos, inclusive em redirects: `file://` e `ftp://` dão `RSP-U001`.

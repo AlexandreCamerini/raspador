@@ -760,3 +760,14 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
 - Recusado no mesmo pedido: modo furtivo do Scrapling, numa interface única ou separada, e "anonimato" no sentido
   de trocar de IP e de identidade para o site não conseguir barrar. Quem tem autorização do site usa o Scrapling
   direto, fora do raspador.
+
+## 2026-12-18: Redação do traceback nos logs
+- Problema: `log.exception` (painel em `webui.py`, crawl em `webui_crawl.py`, duas vezes) gravava o traceback sem
+  redação. A mensagem do log já passava por `redact` na fábrica de registros (`install_log_redaction`), mas o
+  `exc_info` não: a mensagem da exceção pode trazer `https://usuario:senha@host` ou URL de proxy com credencial.
+- Decisão: a mesma fábrica formata o `exc_info` dos registros `scrapling*`/`raspador*` e guarda o texto redigido em
+  `record.exc_text`, que o `Formatter` reaproveita. Um ponto só, sem editar cada `log.exception`; tipo da exceção e
+  pilha continuam. O `%r` de exceção em `on_error` já era coberto pela mensagem. Não há outro `exc_info`,
+  `format_exc` ou `.exception(` em `src/`.
+- Custo e limite: formata o traceback por registro com exceção (raro). Handler que formata `exc_info` sozinho
+  (JSON, Sentry) escapa; a regex não cobre senha com `/`, `?` ou `#` crus. Teste: `tests/test_redact_traceback.py`.
