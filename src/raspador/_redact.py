@@ -61,7 +61,8 @@ def install_log_redaction() -> None:
     """Mascara credencial em todo registro de log do Scrapling e do raspador, na criação do registro.
 
     Filtro de logger não pega os loggers filhos (`scrapling.spiders.<nome>`) nem handlers de quem chama; a fábrica de
-    registros pega. Só toca registros desses dois namespaces.
+    registros pega. Só toca registros desses dois namespaces. O traceback (`exc_info`) é formatado aqui e guardado
+    em `exc_text`; handler que formata `exc_info` por conta própria (JSON, Sentry) não passa por esta redação.
     """
     global _installed
     if _installed:
@@ -75,6 +76,10 @@ def install_log_redaction() -> None:
             limpa = redact(mensagem)
             if limpa != mensagem:
                 record.msg, record.args = limpa, None
+            if record.exc_info and record.exc_info[0] is not None and not record.exc_text:
+                # `log.exception`: a mensagem da exceção (URL com userinfo, proxy) vai no traceback, que o
+                # Formatter só monta depois; pré-preenchido, ele usa este texto. Tipo e pilha ficam.
+                record.exc_text = redact(logging.Formatter().formatException(record.exc_info))
         return record
 
     logging.setLogRecordFactory(factory)
