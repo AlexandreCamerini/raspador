@@ -340,9 +340,10 @@ def ler_cmd(url: str, output: str, css_selector: str | None, js: bool, contact: 
 @click.option("--js", is_flag=True, help="Lê as páginas num navegador (requer raspador install).")
 @click.option(
     "--provedor",
-    type=click.Choice(["brave", "you"], case_sensitive=False),
+    type=click.Choice(["brave", "you", "claude"], case_sensitive=False),
     help="De onde vêm as URLs. Sem a opção vale RASPADOR_SEARCH_PROVIDER; sem ela, brave se RASPADOR_SEARCH_KEY "
-    "existir, senão you (grátis, sem chave, cota pequena).",
+    "existir, senão claude se o Claude Code estiver instalado (busca da sua assinatura, sem custo extra), senão you "
+    "(grátis, sem chave, cota pequena).",
 )
 @click.option(
     "--proxy",
@@ -372,9 +373,10 @@ def tema_cmd(
     """Pesquisa um tema na web e lê as páginas encontradas.
 
     \b
-    As URLs vêm de uma API de busca: a Brave Search API (chave em
-    RASPADOR_SEARCH_KEY) ou, sem chave, o MCP gratuito da You.com
-    (cota grátis pequena e sem garantia). Cada página é lida com a política
+    As URLs vêm de um provedor de busca: a Brave Search API (chave em
+    RASPADOR_SEARCH_KEY); o Claude Code logado nesta máquina (claude -p só
+    com WebSearch, pela assinatura, sem custo extra; leva de 15 a 60 s); ou
+    o MCP gratuito da You.com (cota grátis pequena e sem garantia). Cada página é lida com a política
     de sempre: robots.txt, User-Agent identificado, sem contorno de
     bloqueio. Página negada fica de fora.
 
@@ -397,7 +399,7 @@ def tema_cmd(
     agora = datetime.now(UTC).isoformat(timespec="seconds")
     alvo = busca.ENDPOINT
     try:
-        alvo = busca.ENDPOINTS[busca.escolher_provedor(provedor)]
+        alvo = busca.ENDPOINTS[busca.escolher_provedor(provedor, proxy=proxy)]
         pesquisa = busca.buscar(
             consulta,
             limite=limite,

@@ -1342,6 +1342,16 @@
     const p = S.info && S.info.pesquisa;
     if (!p) { host.hidden = true; return; }
     if (p.disponivel) {
+      if (p.id === "claude") {
+        host.append(caixa(
+          "ok", "Pesquisa pelo Claude Code",
+          (p.origem === "variavel" ? `${p.variavel_provedor}=claude: ` : "Sem chave da Brave e com o Claude Code instalado: ") +
+            "as URLs vêm do WebSearch da sua assinatura, sem custo extra e sem chave. Cada pesquisa leva de 15 a 60 s e conta no limite de uso do seu plano; só entram links que a busca devolveu de fato. " +
+            (p.origem === "variavel" ? "Sem login na assinatura, a pesquisa recusa com RSP-S001." : "Sem login na assinatura, a pesquisa cai na You.com grátis."),
+        ));
+        host.hidden = false;
+        return;
+      }
       if (p.id !== "you") { host.hidden = true; return; }
       const porVariavel = p.origem === "variavel";
       host.append(caixa(
@@ -1358,7 +1368,7 @@
     const link = el("a", { href: "https://api-dashboard.search.brave.com", target: "_blank", rel: "noopener noreferrer" }, "api-dashboard.search.brave.com");
     host.append(caixa(
       "aviso", "Pesquisa sem chave configurada",
-      `${p.variavel_provedor}=brave pede a ${p.provedor}, que precisa de uma chave na variável ${p.variavel}. Sem essa escolha, a pesquisa usa a You.com grátis.`,
+      `${p.variavel_provedor}=brave pede a ${p.provedor}, que precisa de uma chave na variável ${p.variavel}. Sem essa escolha, a pesquisa usa o Claude Code (se instalado) ou a You.com grátis.`,
       el("p", {}, "Crie a chave em ", link, ", encerre o painel (Ctrl-C) e abra de novo com a variável definida no mesmo terminal:"),
       el("pre", { class: "codigo" }, `export ${p.variavel}=sua-chave\nraspador ui`),
       "Esta tela não recebe a chave: ela fica só no ambiente de quem inicia o painel.",

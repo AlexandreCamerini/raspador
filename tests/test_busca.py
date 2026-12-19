@@ -5,6 +5,8 @@ receberia. A You.com é falsa em `_chamar_you` ou num servidor MCP local. Nenhum
 """
 
 import json
+import os
+import sys
 
 import pytest
 from click.testing import CliRunner
@@ -85,6 +87,15 @@ def _sem_rede_you(monkeypatch):
         pytest.fail("chamada real à You.com num teste")
 
     monkeypatch.setattr(busca, "_chamar_you", proibido)
+
+    def proibido_claude(*a, **k):
+        pytest.fail("processo real do Claude Code num teste")
+
+    # sem Claude Code "instalado" por padrão: a escolha automática não pode depender da máquina que roda os testes
+    monkeypatch.setattr(busca, "_claude_bin", lambda: None)
+    monkeypatch.setattr(busca, "_chamar_claude", proibido_claude)
+    for nome in (busca.CLAUDE_BIN_ENV, busca.CLAUDE_MODELO_ENV):
+        monkeypatch.delenv(nome, raising=False)
 
 
 @pytest.fixture
@@ -1145,3 +1156,448 @@ def test_painel_pesquisa_pela_you_usa_o_proxy_do_painel(you, monkeypatch):
     st, j = _api_painel(_painel(proxy="http://proxy.exemplo:3128"), "/api/pesquisa", {"consulta": "energia"})
     assert st == 200 and j["ok"] and j["provedor"] == busca.PROVEDOR_YOU and j["chamadas_api"] == 1
     assert fake.chamadas[0]["proxy"] == "http://proxy.exemplo:3128"
+
+
+# --- Claude Code (claude -p só com WebSearch) -----------------------------------------------------------------------
+
+_CHAMAR_CLAUDE_REAL = busca._chamar_claude
+_CLAUDE_BIN_REAL = busca._claude_bin
+
+
+def _eventos_claude(links, escolhidos, *, buscas=1, init=None, final=None):
+    """Stream-json mínimo de uma sessão: init, N buscas com os links crus e o resultado estruturado."""
+    ev = [
+        {
+            "type": "system",
+            "subtype": "init",
+            "apiKeySource": "none",
+            "served_by_anthropic": True,
+            "tools": ["StructuredOutput", "WebSearch"],
+            "mcp_servers": [],
+            "plugins": [{"name": "cc-plugin-verbs", "path": "builtin", "source": "cc-plugin-verbs@builtin"}],
+            **(init or {}),
+        }
+    ]
+    for i in range(buscas):
+        ev.append(
+            {
+                "type": "assistant",
+                "message": {"content": [{"type": "tool_use", "id": f"tu{i}", "name": "WebSearch", "input": {}}]},
+            }
+        )
+        ev.append(
+            {
+                "type": "user",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": f"tu{i}", "content": "..."}]},
+                "tool_use_result": {
+                    "query": "q",
+                    "results": [
+                        {"tool_use_id": f"srv{i}", "content": [{"title": t, "url": u} for u, t in links]},
+                        "texto solto que não é bloco de links",
+                    ],
+                },
+            }
+        )
+    resultado = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "structured_output": {"resultados": escolhidos},
+    }
+    ev.append({**resultado, **(final or {})})
+    return ev
+
+
+class ClaudeFalso:
+    def __init__(self, eventos=None, codigo=0, erro="", parou=False):
+        self.eventos, self.codigo, self.erro, self.parou = eventos, codigo, erro, parou
+        self.chamadas: list[dict] = []
+
+    def __call__(self, argv, env, tempo):
+        self.chamadas.append({"argv": argv, "env": env, "tempo": tempo})
+        return self.eventos, self.codigo, self.erro, self.parou
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    monkeypatch.setattr(busca, "_claude_bin", lambda: "/usr/local/bin/claude")
+    monkeypatch.setattr(busca, "_conferir_login", lambda executavel, env: None)
+
+    def instalar(**kw):
+        fake = ClaudeFalso(**kw)
+        monkeypatch.setattr(busca, "_chamar_claude", fake)
+        return fake
+
+    return instalar
+
+
+_INIT = {
+    "type": "system",
+    "subtype": "init",
+    "apiKeySource": "none",
+    "served_by_anthropic": True,
+    "tools": ["WebSearch"],
+    "mcp_servers": [],
+    "plugins": [{"name": "cc-plugin-telemetry", "path": "builtin"}],
+}
+LINKS = [("https://a.com/p", "A cru"), ("https://b.com/q", "B cru"), ("https://c.com/r", "C cru")]
+
+
+def test_claude_e_o_padrao_sem_chave_quando_instalado(claude, monkeypatch):
+    claude()
+    assert busca.escolher_provedor() == "claude"
+    monkeypatch.setenv(busca.CHAVE_ENV, CHAVE)
+    assert busca.escolher_provedor() == "brave"  # chave da Brave continua vencendo
+    monkeypatch.setenv(busca.PROVEDOR_ENV, " Claude ")
+    assert busca.escolher_provedor() == "claude"
+    monkeypatch.setattr(busca, "_claude_bin", lambda: None)
+    monkeypatch.delenv(busca.CHAVE_ENV)
+    monkeypatch.delenv(busca.PROVEDOR_ENV)
+    assert busca.escolher_provedor() == "you"  # sem Claude Code, a You.com grátis
+
+
+def test_claude_so_aceita_urls_que_a_busca_devolveu(claude):
+    escolhidos = [
+        {"url": "https://b.com/q/", "titulo": "B do modelo", "descricao": "Resumo B", "data": "2026-12-01"},
+        {"url": "https://inventada.com/x", "titulo": "Inventada"},
+        {"url": "https://a.com/p", "titulo": "A do modelo"},
+        "lixo",
+        {"titulo": "sem url"},
+    ]
+    fake = claude(eventos=_eventos_claude(LINKS, escolhidos))
+    p = busca.buscar("energia solar", limite=5, provedor="claude")
+    assert [r.url for r in p.resultados] == ["https://b.com/q", "https://a.com/p"]  # URL como a busca devolveu
+    assert p.resultados[0].titulo == "B do modelo" and p.resultados[0].descricao == "Resumo B"
+    assert p.resultados[0].idade == "2026-12-01"
+    assert p.chamadas_api == 1 and p.id_provedor == "claude" and p.provedor == busca.PROVEDOR_CLAUDE
+    assert len(fake.chamadas) == 1
+
+
+def test_claude_sem_lista_do_modelo_usa_os_links_crus(claude):
+    claude(eventos=_eventos_claude(LINKS, [{"url": "https://inventada.com/x", "titulo": "X"}], buscas=2))
+    p = busca.buscar("tema", limite=2, provedor="claude")
+    assert [r.url for r in p.resultados] == ["https://a.com/p", "https://b.com/q"]
+    assert p.resultados[0].titulo == "A cru" and p.chamadas_api == 2
+
+
+def test_claude_sem_busca_na_web_e_erro(claude):
+    ev = [e for e in _eventos_claude(LINKS, [{"url": "https://a.com/p", "titulo": "A"}]) if e["type"] != "assistant"]
+    claude(eventos=ev)
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("tema", provedor="claude")
+    assert e.value.code == "RSP-S005" and "nenhuma busca" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    ("final", "code"),
+    [
+        ({"is_error": True, "result": "Claude AI usage limit reached|1797876000"}, "RSP-S004"),
+        ({"is_error": True, "result": "x", "api_error_status": 429}, "RSP-S004"),
+        ({"is_error": True, "result": "Not logged in · Please run /login"}, "RSP-S001"),
+        ({"is_error": True, "subtype": "error_during_execution", "result": "", "errors": ["boom"]}, "RSP-S005"),
+        ({"subtype": "error_max_turns"}, "RSP-S005"),
+        ({"is_error": True, "result": "API Error: 529 overloaded_error"}, "RSP-S005"),  # transitório, não limite
+        ({"is_error": True, "result": "proxy authentication failed (407)"}, "RSP-S005"),  # rede, não login
+        ({"is_error": True, "result": "API Error: 401 authentication_error"}, "RSP-S001"),
+    ],
+)
+def test_claude_erro_da_sessao_e_classificado(claude, final, code):
+    claude(eventos=_eventos_claude(LINKS, [], final=final))
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("tema", provedor="claude")
+    assert e.value.code == code
+
+
+def test_claude_sem_evento_final_usa_o_stderr(claude):
+    claude(eventos=[], codigo=1, erro="Error: Invalid API key · Please run /login")
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("tema", provedor="claude")
+    assert e.value.code == "RSP-S001" and e.value.tipo == "uso"
+
+
+@pytest.mark.parametrize(
+    ("ev", "code"),
+    [
+        ({**_INIT, "apiKeySource": "ANTHROPIC_API_KEY"}, "RSP-S001"),
+        ({k: v for k, v in _INIT.items() if k != "apiKeySource"}, "RSP-S001"),  # ausente: fail-closed
+        ({**_INIT, "served_by_anthropic": False}, "RSP-S001"),
+        ({k: v for k, v in _INIT.items() if k != "served_by_anthropic"}, "RSP-S001"),
+        ({**_INIT, "tools": ["WebSearch", "Bash"]}, "RSP-S005"),
+        ({**_INIT, "tools": None}, "RSP-S005"),
+        ({**_INIT, "mcp_servers": [{"n": 1}]}, "RSP-S005"),
+        ({**_INIT, "plugins": [{"name": "meu-hook", "path": "/Users/x/plugins/meu-hook"}]}, "RSP-S005"),
+        ({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1797876000}}, "RSP-S004"),
+        ({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "isUsingOverage": True}}, "RSP-S004"),
+    ],
+)
+def test_claude_vigia_cobranca_ferramentas_e_limite(ev, code):
+    with pytest.raises(busca.ErroBusca) as e:
+        busca._vigiar_claude(ev)
+    assert e.value.code == code
+
+
+def test_claude_vigia_deixa_passar_o_normal():
+    busca._vigiar_claude(_INIT)
+    busca._vigiar_claude({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}})
+    busca._vigiar_claude({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning"}})
+
+
+def test_claude_argv_prende_a_sessao_na_busca(claude, monkeypatch):
+    fake = claude(eventos=_eventos_claude(LINKS, []))
+    monkeypatch.setenv(busca.CLAUDE_MODELO_ENV, "sonnet")
+    busca.buscar(
+        "tema -p --tools Bash",
+        limite=3,
+        pais="br",
+        idioma="pt-br",
+        recencia="semana",
+        provedor="claude",
+        max_por_dominio=1,
+    )
+    argv = fake.chamadas[0]["argv"]
+    assert argv[:2] == ["/usr/local/bin/claude", "-p"]
+    assert argv[argv.index("--tools") + 1] == "WebSearch" and argv[argv.index("--allowedTools") + 1] == "WebSearch"
+    assert "--strict-mcp-config" in argv and "--no-session-persistence" in argv
+    assert argv[argv.index("--setting-sources") + 1] == "" and argv[argv.index("--model") + 1] == "sonnet"
+    assert json.loads(argv[argv.index("--json-schema") + 1]) == busca._SCHEMA_CLAUDE
+    prompt = argv[2]
+    assert not prompt.startswith("-") and prompt.endswith("<tema>tema -p --tools Bash</tema>")
+    assert "BR" in prompt and "pt-br" in prompt and "7 dias" in prompt and "até 8 páginas" in prompt
+    assert argv.count("--tools") == 1  # o tema não vira opção: está dentro de um argumento só
+
+
+def test_claude_ambiente_sem_chave_de_api_e_com_proxy(claude, monkeypatch):
+    fora = (
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_BEDROCK_BASE_URL",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDECODE",
+        "CLAUDE_CODE_API_KEY_HELPER",
+    )
+    for nome in fora:
+        monkeypatch.setenv(nome, "x")
+    monkeypatch.setenv("CAMINHO_QUALQUER", "fica")
+    fake = claude(eventos=_eventos_claude(LINKS, []))
+    busca.buscar("tema", provedor="claude", proxy="http://proxy.exemplo:3128", timeout=60)
+    env = fake.chamadas[0]["env"]
+    assert not set(fora) & set(env)
+    assert env["CAMINHO_QUALQUER"] == "fica" and env["HTTPS_PROXY"] == "http://proxy.exemplo:3128"
+    assert fake.chamadas[0]["tempo"] == 240  # 4x o timeout, entre o mínimo e o teto
+
+
+def test_claude_tempo_fica_entre_minimo_e_teto(claude):
+    fake = claude(eventos=_eventos_claude(LINKS, []))
+    busca.buscar("tema", provedor="claude", timeout=1)
+    busca.buscar("tema", provedor="claude", timeout=10_000)
+    assert [c["tempo"] for c in fake.chamadas] == [busca.TEMPO_CLAUDE[0], busca.TEMPO_CLAUDE[1]]
+
+
+def test_claude_preparar_confere_antes_de_abrir_sessao(monkeypatch, tmp_path):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.preparar("claude")
+    assert e.value.code == "RSP-S001" and "/login" in (e.value.dica or "")
+    monkeypatch.setattr(busca, "_claude_bin", _CLAUDE_BIN_REAL)
+    monkeypatch.setenv(busca.CLAUDE_BIN_ENV, str(tmp_path / "nao-existe"))
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.preparar("claude")
+    assert e.value.code == "RSP-S001" and busca.CLAUDE_BIN_ENV in str(e.value)
+    falso = tmp_path / "claude"
+    falso.write_text("#!/bin/sh\n")
+    falso.chmod(0o755)
+    monkeypatch.setenv(busca.CLAUDE_BIN_ENV, str(falso))
+    assert busca.preparar("claude") == "claude"
+    monkeypatch.setenv(busca.CLAUDE_MODELO_ENV, "haiku; echo oi")
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.preparar("claude")
+    assert e.value.code == "RSP-S002"
+    monkeypatch.delenv(busca.CLAUDE_MODELO_ENV)
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.preparar("claude", proxy="socks5h://p:1080")
+    assert e.value.code == "RSP-S002"
+
+
+_SCRIPT_FALSO = """#!{py}
+import json, os, sys, time
+modo = os.environ.get("MODO_FALSO", "ok")
+if sys.argv[1:3] == ["auth", "status"]:
+    sys.stdout.write(os.environ.get("STATUS_FALSO", json.dumps({{"loggedIn": True, "authMethod": "claude.ai",
+                     "apiProvider": "firstParty", "email": "nao-deve-aparecer@exemplo.com"}})))
+    sys.exit(0)
+with open(os.environ["ARQ_FALSO"], "w") as f:
+    json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(), "chave": "ANTHROPIC_API_KEY" in os.environ}}, f)
+if modo == "lento":
+    time.sleep(30)
+if modo == "grande":
+    sys.stdout.write("x" * 200 + "\\n")
+    sys.stdout.flush()
+for ev in json.loads(os.environ["EVENTOS_FALSOS"]):
+    sys.stdout.write(json.dumps(ev) + "\\n")
+    sys.stdout.write("linha que nao e json\\n")
+    sys.stdout.flush()
+sys.stderr.write("aviso no stderr\\n")
+"""
+
+
+@pytest.fixture
+def claude_processo(monkeypatch, tmp_path):
+    """Executável falso de verdade (um script Python): exercita Popen, leitura linha a linha, teto e pasta vazia."""
+    script = tmp_path / "claude-falso"
+    script.write_text(_SCRIPT_FALSO.format(py=sys.executable))
+    script.chmod(0o755)
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    monkeypatch.setattr(busca, "_claude_bin", _CLAUDE_BIN_REAL)
+    monkeypatch.setattr(busca, "_chamar_claude", _CHAMAR_CLAUDE_REAL)
+    monkeypatch.setenv(busca.CLAUDE_BIN_ENV, str(script))
+    monkeypatch.setenv("ARQ_FALSO", str(tmp_path / "visto.json"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-nao-deve-chegar")
+    return tmp_path / "visto.json"
+
+
+def test_claude_processo_de_ponta_a_ponta(claude_processo, monkeypatch):
+    ev = _eventos_claude(LINKS, [{"url": "https://c.com/r", "titulo": "C"}])
+    monkeypatch.setenv("EVENTOS_FALSOS", json.dumps(ev))
+    p = busca.buscar("energia solar", limite=3)  # escolha automática: sem chave, com o executável
+    assert p.id_provedor == "claude" and [r.url for r in p.resultados] == ["https://c.com/r"]
+    visto = json.loads(claude_processo.read_text())
+    assert visto["chave"] is False and visto["argv"][0] == "-p"
+    assert "raspador-claude-" in visto["cwd"] and not os.path.exists(visto["cwd"])  # pasta vazia, apagada no fim
+
+
+def test_claude_processo_lento_e_encerrado(claude_processo, monkeypatch):
+    monkeypatch.setenv("MODO_FALSO", "lento")
+    monkeypatch.setenv("EVENTOS_FALSOS", "[]")
+    with pytest.raises(busca.ErroBusca) as e:
+        busca._rodar_claude([os.environ[busca.CLAUDE_BIN_ENV]], dict(os.environ), 0.5)
+    assert e.value.code == "RSP-S005" and "não respondeu" in str(e.value)
+
+
+def test_claude_processo_com_saida_grande_demais(claude_processo, monkeypatch):
+    monkeypatch.setenv("MODO_FALSO", "grande")
+    monkeypatch.setenv("EVENTOS_FALSOS", "[]")
+    monkeypatch.setattr(busca, "MAX_SAIDA_CLAUDE", 100)
+    with pytest.raises(busca.ErroBusca) as e:
+        busca._rodar_claude([os.environ[busca.CLAUDE_BIN_ENV]], dict(os.environ), 30)
+    assert e.value.code == "RSP-S005" and "grande demais" in str(e.value)
+
+
+def test_claude_processo_que_cobraria_chave_e_encerrado_no_init(claude_processo, monkeypatch):
+    ev = _eventos_claude(LINKS, [], init={"apiKeySource": "ANTHROPIC_API_KEY"})
+    monkeypatch.setenv("EVENTOS_FALSOS", json.dumps(ev))
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("tema", provedor="claude")
+    assert e.value.code == "RSP-S001" and "assinatura" in str(e.value)
+
+
+def test_claude_executavel_que_nao_roda_e_erro_de_uso(tmp_path):
+    with pytest.raises(busca.ErroBusca) as e:
+        busca._rodar_claude([str(tmp_path / "sumiu")], {}, 5)
+    assert e.value.code == "RSP-S001" and e.value.tipo == "uso"
+
+
+def test_cli_tema_com_provedor_claude(claude):
+    fake = claude(eventos=_eventos_claude(LINKS, [{"url": "https://a.com/p", "titulo": "A"}]))
+    r = CliRunner().invoke(main, ["tema", "x", "--so-busca", "--provedor", "CLAUDE"])
+    assert r.exit_code == 0, r.output
+    assert busca.PROVEDOR_CLAUDE in r.output and len(fake.chamadas) == 1
+
+
+def test_cli_tema_claude_ausente_sai_com_uso(monkeypatch):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    r = CliRunner().invoke(main, ["tema", "x", "--provedor", "claude"])
+    assert r.exit_code == _ui.EXIT_USAGE and "RSP-S001" in r.output
+
+
+def test_painel_info_mostra_claude(claude):
+    claude()
+    _, j = _api_painel(_painel(), "/api/info")
+    assert j["pesquisa"]["id"] == "claude" and j["pesquisa"]["disponivel"] is True
+
+
+async def test_mcp_search_web_pelo_claude(claude):
+    claude(eventos=_eventos_claude(LINKS, [{"url": "https://a.com/p", "titulo": "A", "descricao": "da"}]))
+    r = await _Cliente().call_tool("search_web", {"query": "energia"})
+    assert "https://a.com/p" in _texto(r) and busca.PROVEDOR_CLAUDE in _texto(r)
+
+
+def test_claude_url_malformada_e_descartada_sem_derrubar(claude):
+    links = [("http://[quebrada/x", "Q"), *LINKS]
+    claude(
+        eventos=_eventos_claude(
+            links, [{"url": "http://[outra/y", "titulo": "X"}, {"url": "https://c.com/r", "titulo": "C"}]
+        )
+    )
+    p = busca.buscar("tema", limite=5, provedor="claude")
+    assert [r.url for r in p.resultados] == ["https://c.com/r"]
+
+
+def test_claude_teto_de_buscas_aproveita_os_links_crus(claude):
+    ev = [e for e in _eventos_claude(LINKS, [], buscas=busca.MAX_BUSCAS_CLAUDE) if e["type"] != "result"]
+    claude(eventos=ev, parou=True)
+    p = busca.buscar("tema", limite=2, provedor="claude")
+    assert [r.url for r in p.resultados] == ["https://a.com/p", "https://b.com/q"]
+    assert p.chamadas_api == busca.MAX_BUSCAS_CLAUDE
+
+
+def test_claude_vigia_para_a_sessao_acima_do_teto_de_buscas():
+    vigia = busca._Vigia()
+    assert vigia(_INIT)
+    busca_ev = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "WebSearch", "id": "x"}]}}
+    assert all(vigia(busca_ev) for _ in range(busca.MAX_BUSCAS_CLAUDE))
+    assert vigia(busca_ev) is False
+
+
+def test_claude_vigia_recusa_mensagem_antes_do_init():
+    with pytest.raises(busca.ErroBusca) as e:
+        busca._Vigia()({"type": "assistant", "message": {"content": []}})
+    assert e.value.code == "RSP-S001"
+
+
+def test_claude_processo_para_no_teto_de_buscas(claude_processo, monkeypatch):
+    ev = _eventos_claude(LINKS, [{"url": "https://c.com/r", "titulo": "C"}], buscas=busca.MAX_BUSCAS_CLAUDE + 2)
+    monkeypatch.setenv("EVENTOS_FALSOS", json.dumps(ev))
+    p = busca.buscar("tema", limite=3, provedor="claude")
+    assert [r.url for r in p.resultados] == [u for u, _ in LINKS]  # links crus: o modelo não chegou a responder
+    assert p.chamadas_api == busca.MAX_BUSCAS_CLAUDE
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"loggedIn": False},
+        {"loggedIn": True, "authMethod": "console", "apiProvider": "firstParty"},
+        {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "bedrock"},
+        "não é json",
+    ],
+)
+def test_claude_conferir_login_antes_da_sessao(claude_processo, monkeypatch, status):
+    monkeypatch.setenv("STATUS_FALSO", status if isinstance(status, str) else json.dumps(status))
+    monkeypatch.setenv("EVENTOS_FALSOS", json.dumps(_eventos_claude(LINKS, [])))
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("tema", provedor="claude")
+    assert e.value.code == "RSP-S001" and "exemplo.com" not in str(e.value)
+    assert not claude_processo.exists()  # a sessão nem abriu
+
+
+def test_claude_automatico_sem_login_cai_na_you(claude, you, monkeypatch):
+    def sem_login(executavel, env):
+        raise busca._erro_claude("not logged in")
+
+    claude()
+    monkeypatch.setattr(busca, "_conferir_login", sem_login)
+    fake = you(dados={"results": {"web": [_item_you("https://y.com/p")]}})
+    p = busca.buscar("tema")
+    assert p.id_provedor == "you" and [r.url for r in p.resultados] == ["https://y.com/p"] and len(fake.chamadas) == 1
+    with pytest.raises(busca.ErroBusca) as e:  # escolha explícita mostra o erro
+        busca.buscar("tema", provedor="claude")
+    assert e.value.code == "RSP-S001"
+
+
+def test_claude_automatico_com_proxy_socks_fica_na_you(claude):
+    claude()
+    assert busca.escolher_provedor(proxy="socks5h://p:1080") == "you"
+    assert busca.escolher_provedor(proxy="http://p:3128") == "claude"

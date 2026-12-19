@@ -869,3 +869,42 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
   cache). Sem essa regra, o agente poderia contornar a política do raspador usando uma ferramenta que não é dele.
 - Limite: só vale com agente. A CLI e o painel continuam dependendo de uma API de busca (Brave, You.com, ou Exa e
   Tavily, que são grátis com cadastro, num próximo passo).
+
+## 2026-12-19: Terceiro provedor de busca: Claude Code em modo headless
+
+- Contexto: a CLI e o painel rodam sem agente, então não aproveitam o `WebSearch` do Claude Code. As APIs de busca
+  restantes pedem cartão (Brave) ou têm cota grátis pequena demais (You.com). Uma LLM sem busca não serve: inventa
+  URLs e só conhece o que viu até a data de corte.
+- Decisão: provedor `claude`, que roda `claude -p` só com a ferramenta `WebSearch` e pede saída estruturada
+  (`--json-schema`). Vira o padrão sem chave da Brave quando o executável existe.
+- Travas:
+  - Só entram URLs que aparecem nos resultados crus do `WebSearch` (lidos do `stream-json`), não o que o modelo
+    escrever. Sem lista aproveitável, entram os links crus, na ordem da busca.
+  - Custo, antes da sessão: `claude auth status --json` precisa dar `loggedIn`, `authMethod` `claude.ai` e
+    `apiProvider` `firstParty`. Só esses três campos são lidos; e-mail e organização do status não são guardados.
+  - Custo, no ambiente: o processo roda sem nenhuma variável `ANTHROPIC_*` (chave, token, base URL de gateway), sem
+    `CLAUDE_CODE_USE_*` (Bedrock, Vertex, Foundry) e sem o helper de chave.
+  - Custo, durante a sessão (fail-closed): o `init` precisa trazer `apiKeySource` `none` e `served_by_anthropic`
+    verdadeiro; campo ausente também encerra. `rate_limit_event` com `rejected` ou `isUsingOverage` (crédito extra
+    pago) encerra com `RSP-S004`. A checagem prévia existe porque a do `init` chega tarde: o Claude Code pode já ter
+    mandado a primeira requisição.
+  - Isolamento: pasta temporária vazia, `--strict-mcp-config` sem servidores (nem o próprio raspador),
+    `--setting-sources ""` (sem hooks, plugins nem permissões do usuário) e `--no-session-persistence`. Os plugins
+    embutidos do Claude Code continuam carregados (não há flag para tirá-los sem cair na cobrança por chave); plugin
+    que não seja embutido, ferramenta além de `WebSearch` e `StructuredOutput` ou servidor MCP encerram a sessão.
+  - Limites: teto de tempo (4 vezes o timeout, entre 120 e 600 s), de saída (8 MB, lida com `readline` limitado) e
+    de buscas (3; acima disso a sessão é parada e ficam os links crus já devolvidos). No estouro de tempo, o grupo de
+    processos inteiro é encerrado.
+  - Escolha automática: Claude Code instalado mas sem login ou fora da assinatura cai na You.com; proxy SOCKS também
+    (o Claude Code só recebe proxy http/https). Escolha explícita mostra o erro.
+  - Revisão adversarial (workflow com 4 revisores e 4 verificadores) confirmou 15 achados, todos corrigidos: trava de
+    cobrança tardia e aberta para campo ausente; `ANTHROPIC_BASE_URL` e `served_by_anthropic` sem checagem; teto
+    de buscas só no prompt; plugins não conferidos; URL malformada derrubando a pesquisa; crédito extra ignorado;
+    regex de login e de limite largos demais (`oauth`, `authentication`, `overloaded`); linha sem fim na memória;
+    timeout sem matar netos; escolha automática sem volta para a You.com e quebrando com proxy SOCKS; textos do
+    README, da SKILL e da tabela de erros.
+- Modelo padrão `haiku` (escolher e descrever links é extração); `RASPADOR_CLAUDE_MODEL` troca.
+- Não usado: `--bare` (pula a leitura do keychain, onde fica o login da assinatura).
+- Validado em 19/12/2026 com o Claude Code 2.1.348: uma sessão leva cerca de 15 s e faz 1 busca;
+  `apiKeySource` é `none` com a assinatura.
+- Limite conhecido: país, idioma e recência são pedidos ao modelo, não filtros da busca, então não são garantidos.

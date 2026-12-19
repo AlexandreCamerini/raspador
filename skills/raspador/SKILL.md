@@ -43,8 +43,11 @@ Ferramentas: `search_web`, `make_request`, `open_request_session`, `session_make
 
 - Só o tema, sem o site: `search_web` com a consulta (e `country`/`search_lang` se fizer sentido) devolve título,
   URL e resumo; depois leia só as URLs que interessam com `make_request`. Cada busca gasta uma consulta da cota do
-  usuário (a You.com grátis tem cota pequena; a Brave, a do plano): não repita a mesma consulta nem busque em laço.
-  `RSP-S001` é chave da Brave ausente; `RSP-S004` é limite de cota, sem nova tentativa.
+  usuário (a You.com grátis tem cota pequena; a Brave, a do plano; o Claude Code, o limite da assinatura): não
+  repita a mesma consulta nem busque em laço. Dentro do Claude Code, prefira o seu próprio `WebSearch` (acima):
+  `search_web` com o provedor `claude` abriria outra sessão só para buscar.
+  `RSP-S001` é provedor sem credencial (chave da Brave ausente, Claude Code sem login ou fora da assinatura);
+  `RSP-S004` é limite de cota, sem nova tentativa.
 - Página estática: `make_request` com `format="markdown"` e, se der, `css_selector` para trazer só o trecho útil.
 - Página montada por JavaScript: `browser_open`, depois `browser_fetch` (ou `browser_extract` para a árvore de
   acessibilidade com papéis e nomes). Feche com `close_session` no fim.

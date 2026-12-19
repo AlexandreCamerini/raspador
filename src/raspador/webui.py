@@ -93,7 +93,8 @@ _POLITICA: dict[str, tuple[type | tuple[type, ...], Any]] = {
 
 
 def _info_pesquisa(proxy: str | None = None) -> dict[str, Any]:
-    """Provedor que a pesquisa usaria agora; sem chave da Brave, a You.com grátis. Nunca expõe a chave."""
+    """Provedor que a pesquisa usaria agora; sem chave da Brave, o Claude Code se instalado, senão a You.com grátis.
+    Nunca expõe a chave."""
     base: dict[str, Any] = {
         "variavel": busca.CHAVE_ENV,
         "variavel_provedor": busca.PROVEDOR_ENV,
@@ -101,12 +102,12 @@ def _info_pesquisa(proxy: str | None = None) -> dict[str, Any]:
         "origem": busca.origem_provedor(),  # o aviso do painel muda se a escolha veio da variável
     }
     try:
-        escolhido = busca.escolher_provedor()
+        escolhido = busca.escolher_provedor(proxy=proxy)
     except busca.ErroBusca as e:  # RASPADOR_SEARCH_PROVIDER inválida
         return {**base, "disponivel": False, "id": None, "provedor": None, "erro": erros.sem_codigo(e)}
     try:
         busca.preparar(escolhido, proxy)
-    except Exception as e:  # brave sem chave; you sem o cliente MCP ou com proxy que ele não aceita
+    except Exception as e:  # brave sem chave; you sem cliente MCP; claude sem executável; proxy recusado
         return {
             **base,
             "disponivel": False,
