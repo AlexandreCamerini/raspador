@@ -21,7 +21,7 @@ def test_frontmatter_tem_nome_e_descricao():
 
 
 def test_lista_exatamente_as_ferramentas_do_servidor():
-    citadas = set(re.findall(r"`((?:browser|make|open|session|list|close)_[a-z_]+)`", TEXTO))
+    citadas = set(re.findall(r"`((?:browser|make|open|session|list|close)_[a-z_]+|search_web)`", TEXTO))
     assert citadas == set(TOOL_NAMES)
 
 

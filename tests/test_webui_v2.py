@@ -798,7 +798,7 @@ def test_job_json_com_id_trocado_e_ignorado(tmp_path):
 def test_cada_tela_tem_guia_e_ler_e_crawl_tem_exemplos():
     p = _painel()
     html = p.handle("GET", "/", {"Host": f"127.0.0.1:{PORTA}"}, b"").body.decode()
-    assert html.count('class="guia"') == 5
+    assert html.count('class="guia"') == 6
     for ex in ('data-exemplo="citacoes"', 'data-exemplo="livro"', 'data-exemplo="vitrine"'):
         assert ex in html
     for ex in ('data-exemplo-crawl="citacoes"', 'data-exemplo-crawl="livros"'):

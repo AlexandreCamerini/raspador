@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json as jsonlib
 import logging
 import os
@@ -296,6 +297,170 @@ def ler_cmd(url: str, output: str, css_selector: str | None, js: bool, contact: 
             return http.get(url, contact=contact)
 
     _run_fetch(ctx, url, output, css_selector, False, do_fetch, stdout_format="markdown")
+
+
+@main.command(name="tema")
+@click.argument("consulta")
+@click.option(
+    "-o",
+    "--output",
+    default="-",
+    help="Grava num arquivo: .jsonl (um objeto por resultado) ou .md (relatório). Padrão: relatório na tela.",
+)
+@click.option(
+    "-n",
+    "--limite",
+    default=10,
+    show_default=True,
+    type=click.IntRange(1, 50),
+    help="Quantos resultados buscar (cada 20 gastam uma consulta da API).",
+)
+@click.option("--so-busca", is_flag=True, help="Só lista os resultados da busca, sem ler as páginas.")
+@click.option("--pais", help="País dos resultados, código de duas letras (ex.: BR).")
+@click.option("--idioma", help="Idioma dos resultados, ex.: pt-br, en.")
+@click.option("--recencia", type=click.Choice(["dia", "semana", "mes", "ano"]), help="Só páginas recentes.")
+@click.option(
+    "--max-por-dominio",
+    default=2,
+    show_default=True,
+    type=click.IntRange(0, 50),
+    help="Teto de páginas do mesmo site (0 = sem teto). Espalha a leitura e poupa cada site.",
+)
+@click.option(
+    "--intervalo",
+    default=1.0,
+    show_default=True,
+    type=click.FloatRange(0.5, 60),
+    help="Segundos entre a leitura de uma página e a próxima.",
+)
+@click.option(
+    "--max-chars", default=20_000, show_default=True, type=click.IntRange(1, 500_000), help="Teto por página."
+)
+@click.option("--timeout", default=30, show_default=True, type=click.IntRange(1, 120), help="Timeout em segundos.")
+@click.option("--js", is_flag=True, help="Lê as páginas num navegador (requer raspador install).")
+@click.option(
+    "--provedor",
+    type=click.Choice(["brave", "you"], case_sensitive=False),
+    help="De onde vêm as URLs. Sem a opção vale RASPADOR_SEARCH_PROVIDER; sem ela, brave se RASPADOR_SEARCH_KEY "
+    "existir, senão you (grátis, sem chave, cota pequena).",
+)
+@click.option(
+    "--proxy",
+    envvar="RASPADOR_PROXY",
+    help="Proxy fixo para a busca e as leituras. Com credencial, prefira a variável RASPADOR_PROXY.",
+)
+@click.option("--contact", help="E-mail ou URL que vai no User-Agent para o dono do site falar com você.")
+@click.option("-v", "--verbose", is_flag=True, help="Mostra a causa técnica dos erros.")
+def tema_cmd(
+    consulta: str,
+    output: str,
+    limite: int,
+    so_busca: bool,
+    pais: str | None,
+    idioma: str | None,
+    recencia: str | None,
+    max_por_dominio: int,
+    intervalo: float,
+    max_chars: int,
+    timeout: int,
+    js: bool,
+    provedor: str | None,
+    proxy: str | None,
+    contact: str | None,
+    verbose: bool,
+) -> None:
+    """Pesquisa um tema na web e lê as páginas encontradas.
+
+    \b
+    As URLs vêm de uma API de busca: a Brave Search API (chave em
+    RASPADOR_SEARCH_KEY) ou, sem chave, o MCP gratuito da You.com
+    (cota grátis pequena e sem garantia). Cada página é lida com a política
+    de sempre: robots.txt, User-Agent identificado, sem contorno de
+    bloqueio. Página negada fica de fora.
+
+    \b
+    Exemplos:
+      raspador tema "energia solar no Brasil" --pais BR --idioma pt-br
+      raspador tema "python asyncio" -n 20 -o asyncio.jsonl
+      raspador tema "eleições 2026" --recencia semana --so-busca
+    """
+    from datetime import UTC, datetime
+
+    from raspador import busca
+
+    ctx = _Ctx("auto", verbose, "text")
+    logging.getLogger("scrapling").setLevel(logging.DEBUG if verbose else logging.WARNING)
+    if output != "-" and Path(output).suffix.lower() not in {".jsonl", ".md"}:
+        raise click.BadParameter("use um arquivo .jsonl ou .md.", param_hint="-o")
+    if proxy is not None and not proxy.strip():
+        raise click.BadParameter("proxy vazio. Tire a variável RASPADOR_PROXY ou informe a URL.", param_hint="--proxy")
+    agora = datetime.now(UTC).isoformat(timespec="seconds")
+    alvo = busca.ENDPOINT
+    try:
+        alvo = busca.ENDPOINTS[busca.escolher_provedor(provedor)]
+        pesquisa = busca.buscar(
+            consulta,
+            limite=limite,
+            pais=pais,
+            idioma=idioma,
+            recencia=recencia,  # type: ignore[arg-type]
+            max_por_dominio=max_por_dominio or None,
+            contact=contact,
+            proxy=proxy,
+            timeout=timeout,
+            provedor=provedor,  # type: ignore[arg-type]
+        )
+    except Exception as e:
+        f = erros.descrever(e, "cli")
+        if f is None:
+            raise
+        if f.policy is not None:
+            ctx.fail(_SAIDA[f.tipo], f.code, str(f.policy), url=alvo, policy_err=f.policy)
+            return
+        ctx.fail(_SAIDA[f.tipo], f.code, f.message, url=alvo, hint=f.hint, detail=f.detail)
+        return
+    total = len(pesquisa.resultados)
+    click.echo(f"{pesquisa.provedor}: {total} resultados para {pesquisa.consulta!r}.", err=True)
+    leituras: list[busca.Leitura] | None = None
+    if not so_busca and total:
+        leituras = []
+        opcoes = {"contact": contact, "proxy": proxy, "timeout": timeout, "js": js, "max_chars": max_chars}
+        for leitura in busca.ler_todos(pesquisa, intervalo=intervalo, **opcoes):
+            leituras.append(leitura)
+            r = leitura.resultado
+            if leitura.ok:
+                estado = f"ok {leitura.status}"
+            else:
+                erro = leitura.erro or {}
+                estado = f"{erro.get('code') or 'falhou'}"
+            click.echo(f"[{r.posicao}/{total}] {busca.dominio(r.url)}: {estado}", err=True)
+    try:
+        if output != "-" and output.lower().endswith(".jsonl"):
+            with open(output, "w", encoding="utf-8") as fh:
+                por_posicao = {x.resultado.posicao: x for x in (leituras or [])}
+                for r in pesquisa.resultados:
+                    leitura = por_posicao.get(r.posicao)
+                    if leitura is None:
+                        linha = {"consulta": pesquisa.consulta, **dataclasses.asdict(r), "coletado_em": agora}
+                    else:
+                        linha = leitura.como_dict(pesquisa.consulta, agora)
+                    fh.write(jsonlib.dumps(linha, ensure_ascii=False) + "\n")
+        else:
+            relatorio = busca.markdown(pesquisa, leituras, agora)
+            if output == "-":
+                click.echo(relatorio, nl=False)
+            else:
+                Path(output).write_text(relatorio, encoding="utf-8")
+    except OSError as e:
+        ctx.fail(_ui.EXIT_FILE, "RSP-F003", f"não foi possível gravar {output}: {e.strerror}.", url=alvo)
+        return
+    # com 0 resultados o arquivo também é gravado (vazio ou só o cabeçalho): -o nunca fica com dado de outra execução
+    lidas = sum(1 for x in leituras if x.ok) if leituras is not None else total
+    if leituras is not None:
+        click.echo(f"{lidas} de {total} páginas lidas.", err=True)
+    if output != "-":
+        click.echo(f"gravado em {output}", err=True)
+    sys.exit(_ui.EXIT_OK if lidas else _ui.EXIT_EMPTY)
 
 
 @main.command(name="fetch")

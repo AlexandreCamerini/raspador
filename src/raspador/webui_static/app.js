@@ -164,7 +164,8 @@
   // --- cliente da API: lista branca de campos por rota --------------------------------------------------------------
   const ROTAS = {
     "/api/info": [],
-    "/api/ler": ["url", "css_selector", "formato", "max_chars", "timeout", "js", "pierce_shadow", "wait_selector", "network_idle", "disable_resources"],
+    "/api/pesquisa": ["consulta", "limite", "pais", "idioma", "recencia", "max_por_dominio"],
+    "/api/ler": ["url", "css_selector", "formato", "max_chars", "timeout", "js", "terceiros", "pierce_shadow", "wait_selector", "network_idle", "disable_resources"],
     "/api/enviar": ["url", "metodo", "tipo_corpo", "corpo", "css_selector", "formato", "max_chars", "timeout"],
     "/api/captura": ["url", "alvo", "css_selector", "wait_selector", "network_idle", "timeout"],
     "/api/politica": ["download_delay", "concurrent_requests_per_domain", "crawl_strategy", "max_retry_after", "robots_txt_obey", "policy_override"],
@@ -227,8 +228,8 @@
   }
 
   // --- renderizadores seguros ----------------------------------------------------------------------------------------
-  const BLOQUEIO = /^RSP-(P\d+|R\d+|H(401|403|407|429)|N002|I003|M006)$/;
-  const CATEGORIAS = { P: "política", R: "robots.txt", N: "rede", B: "navegador", H: "HTTP", M: "MCP", F: "arquivos", I: "painel" };
+  const BLOQUEIO = /^RSP-(P\d+|R\d+|H(401|403|407|429)|N002|I003|M006|S004)$/;
+  const CATEGORIAS = { P: "política", R: "robots.txt", N: "rede", B: "navegador", H: "HTTP", M: "MCP", F: "arquivos", I: "painel", S: "pesquisa" };
   function chip(code, tipo) {
     const m = /^RSP-([A-Z])/.exec(code || "");
     const e = el("span", { class: "chip " + (tipo || "erro"), title: "Categoria: " + ((m && CATEGORIAS[m[1]]) || "desconhecida") }, code);
@@ -384,8 +385,8 @@
   // </csv>
 
   // --- roteador ----------------------------------------------------------------------------------------------------
-  const TELAS = ["ler", "crawl", "historico", "politica", "ambiente"];
-  const TITULOS = { ler: "Ler página", crawl: "Crawl", historico: "Histórico", politica: "Política do spider", ambiente: "Ambiente" };
+  const TELAS = ["ler", "pesquisa", "crawl", "historico", "politica", "ambiente"];
+  const TITULOS = { ler: "Ler página", pesquisa: "Pesquisar tema", crawl: "Crawl", historico: "Histórico", politica: "Política do spider", ambiente: "Ambiente" };
   function ir(nome) {
     if (location.hash !== "#/" + nome) location.hash = "#/" + nome;
     else rotear(true);
@@ -405,9 +406,10 @@
       if (t === nome) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     }
     document.title = TITULOS[nome] + " · raspador";
-    if (focar) $({ ler: "h-ler", crawl: "h-crawl", historico: "h-hist", politica: "h-pol", ambiente: "h-amb" }[nome]).focus();
+    if (focar) $({ ler: "h-ler", pesquisa: "h-pesq", crawl: "h-crawl", historico: "h-hist", politica: "h-pol", ambiente: "h-amb" }[nome]).focus();
     if (nome === "crawl") entrarCrawl();
     else if (nome === "historico") carregarHist();
+    else if (nome === "pesquisa") avisoChave();
     else if (nome === "ambiente") carregarAmbiente();
   }
   window.addEventListener("hashchange", () => {
@@ -446,7 +448,7 @@
       return;
     }
     if (S.g && Date.now() - S.g < 1500) {
-      const alvo = { l: "ler", c: "crawl", h: "historico", p: "politica", a: "ambiente" }[ev.key];
+      const alvo = { l: "ler", t: "pesquisa", c: "crawl", h: "historico", p: "politica", a: "ambiente" }[ev.key];
       S.g = 0;
       if (alvo) { ev.preventDefault(); ir(alvo); }
     } else if (ev.key === "g") S.g = Date.now();
@@ -1327,6 +1329,224 @@
     baixar(new Blob([montarCsv(colunas(), S.crawl.itens)], { type: "text/csv;charset=utf-8" }), nomeExport("csv"));
   });
 
+  // --- Pesquisar tema ------------------------------------------------------------------------------------------------
+  // a busca vem de /api/pesquisa; cada página é lida por /api/ler, com as mesmas guardas da tela Ler página
+  const Q = {
+    consulta: $("pq-consulta"), limite: $("pq-limite"), dominio: $("pq-dominio"), pais: $("pq-pais"), idioma: $("pq-idioma"),
+    recencia: $("pq-recencia"), motor: $("pq-motor"),
+  };
+  S.pesq = { ocupado: false, lendo: false, parar: false, dados: null, leituras: {}, quando: "" };
+  function avisoChave() {
+    const host = $("pq-sem-chave");
+    limpar(host);
+    const p = S.info && S.info.pesquisa;
+    if (!p) { host.hidden = true; return; }
+    if (p.disponivel) {
+      if (p.id !== "you") { host.hidden = true; return; }
+      const porVariavel = p.origem === "variavel";
+      host.append(caixa(
+        "aviso", "Pesquisa grátis pela You.com",
+        (porVariavel ? `${p.variavel_provedor}=you: ` : "Sem chave da Brave: ") +
+          "as URLs vêm do MCP gratuito da You.com, sem cadastro. A cota grátis é pequena e sem garantia; se ela recusar por limite (RSP-S004), espere e tente depois.",
+        el("p", {}, "Para mais volume, encerre o painel (Ctrl-C) e abra de novo com a Brave:"),
+        el("pre", { class: "codigo" }, (porVariavel ? `unset ${p.variavel_provedor}\n` : "") + `export ${p.variavel}=sua-chave\nraspador ui`),
+      ));
+      host.hidden = false;
+      return;
+    }
+    if (p.id !== "brave") { host.append(caixa("aviso", "Pesquisa indisponível", p.erro)); host.hidden = false; return; }
+    const link = el("a", { href: "https://api-dashboard.search.brave.com", target: "_blank", rel: "noopener noreferrer" }, "api-dashboard.search.brave.com");
+    host.append(caixa(
+      "aviso", "Pesquisa sem chave configurada",
+      `${p.variavel_provedor}=brave pede a ${p.provedor}, que precisa de uma chave na variável ${p.variavel}. Sem essa escolha, a pesquisa usa a You.com grátis.`,
+      el("p", {}, "Crie a chave em ", link, ", encerre o painel (Ctrl-C) e abra de novo com a variável definida no mesmo terminal:"),
+      el("pre", { class: "codigo" }, `export ${p.variavel}=sua-chave\nraspador ui`),
+      "Esta tela não recebe a chave: ela fica só no ambiente de quem inicia o painel.",
+    ));
+    host.hidden = false;
+  }
+  function estadoLeitura(l) {
+    const e = el("span", { class: "pq-estado" });
+    if (!l) return e;
+    if (l.ok) e.append(badge(l.status));
+    else if (l.erro && l.erro.code) e.append(chip(l.erro.code, BLOQUEIO.test(l.erro.code) ? "bloqueio" : "erro"));
+    else e.append("não lida");
+    return e;
+  }
+  function desenharPesquisa() {
+    const r = S.pesq.dados;
+    if (!r) return;
+    const lista = $("pq-lista");
+    limpar(lista);
+    const lidas = Object.values(S.pesq.leituras).filter((x) => x.ok).length;
+    $("pq-frase").textContent = r.resultados.length
+      ? `${r.resultados.length} página(s) para “${r.consulta}” (${r.provedor}, ${r.chamadas_api} consulta(s) da API). ${lidas} lida(s).`
+      : `Nenhum resultado para “${r.consulta}”.`;
+    for (const b of ["pq-ler", "pq-md", "pq-jsonl"]) $(b).disabled = !r.resultados.length;
+    for (const x of r.resultados) {
+      const l = S.pesq.leituras[x.posicao];
+      const marca = el("input", { type: "checkbox" });
+      marca.setAttribute("aria-label", "Marcar para ler: " + x.titulo);
+      marca.checked = x.marcado !== false;
+      marca.addEventListener("change", () => { x.marcado = marca.checked; });
+      const u = httpOuNada(x.url);
+      const titulo = u ? el("a", { href: u.href, target: "_blank", rel: "noopener noreferrer" }, x.titulo) : el("span", {}, x.titulo);
+      const abrir = el("button", { type: "button", class: "secundario mini" }, "Abrir em Ler página");
+      abrir.addEventListener("click", () => {
+        F.url.value = x.url;
+        F.seletor.value = "";
+        ajustarLer();
+        ir("ler");
+        F.url.focus();
+        toast("URL levada para Ler página. Nada foi enviado.", "ok");
+      });
+      const li = el("li", { class: "pq-item" },
+        el("div", { class: "pq-topo" }, marca,
+          el("div", { class: "pq-tit" }, el("span", { class: "pq-pos" }, `${x.posicao}.`), " ", titulo, el("div", { class: "mono dica quebra" }, x.url)),
+          estadoLeitura(l)),
+        x.descricao ? el("p", { class: "dica" }, x.descricao + (x.idade ? ` · ${x.idade}` : "")) : null,
+        el("div", { class: "barra-acoes" }, abrir));
+      if (l && l.ok) {
+        const det = el("details", {}, el("summary", {}, `Conteúdo lido (${fmt(l.tamanho)} caracteres${l.truncado ? ", truncado" : ""})`));
+        const prev = el("div", { class: "painel previa" });
+        prev.append(renderMd(l.conteudo || ""));
+        det.append(prev);
+        li.append(det);
+      } else if (l) {
+        const e = l.erro || {};
+        li.append(el("p", { class: "dica" }, (e.message || "Não lida.") + (e.hint ? " O que fazer: " + e.hint : "")));
+      }
+      lista.append(li);
+    }
+  }
+  $("form-pesquisa").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if ($("pq-enviar").getAttribute("aria-disabled") === "true" || S.pesq.ocupado || S.pesq.lendo) return;
+    const consulta = Q.consulta.value.trim();
+    const okC = marcar(Q.consulta, consulta.length > 0 && consulta.length <= 400);
+    const limite = inteiroEm(Q.limite, 1, 50);
+    const dom = inteiroEm(Q.dominio, 0, 50);
+    const pais = Q.pais.value.trim(), idioma = Q.idioma.value.trim().toLowerCase();
+    const okP = marcar(Q.pais, !pais || /^([A-Za-z]{2}|ALL|all)$/.test(pais));
+    const okI = marcar(Q.idioma, !idioma || /^[a-z]{2,3}(-[a-z]{2,4})?$/.test(idioma));
+    if (!okC || limite === null || dom === null || !okP || !okI) { toast("Confira os campos marcados.", "erro"); return; }
+    const dados = { consulta, limite, max_por_dominio: dom };
+    if (pais) dados.pais = pais.toUpperCase();
+    if (idioma) dados.idioma = idioma;
+    if (Q.recencia.value) dados.recencia = Q.recencia.value;
+    S.pesq.ocupado = true;
+    $("pq-vazio").hidden = true;
+    $("pq-erro").hidden = true;
+    $("pq-ok").hidden = true;
+    $("pq-carregando").hidden = false;
+    $("pq-enviar").setAttribute("aria-busy", "true");
+    const r = await api("/api/pesquisa", dados);
+    S.pesq.ocupado = false;
+    $("pq-enviar").removeAttribute("aria-busy");
+    $("pq-carregando").hidden = true;
+    if (!r.ok) { mostrarCaixa($("pq-erro"), r.erro); return; }
+    S.pesq.dados = r;
+    S.pesq.leituras = {};
+    S.pesq.quando = new Date().toISOString();
+    $("pq-todas").checked = true;
+    $("pq-prog").textContent = "";
+    desenharPesquisa();
+    $("pq-ok").hidden = false;
+    $("pq-cab-t").focus();
+  });
+  $("pq-limpar").addEventListener("click", () => {
+    $("form-pesquisa").reset();
+    for (const i of Object.values(Q)) i.removeAttribute("aria-invalid");
+    Q.consulta.focus();
+  });
+  $("pq-todas").addEventListener("change", () => {
+    if (!S.pesq.dados) return;
+    for (const x of S.pesq.dados.resultados) x.marcado = $("pq-todas").checked;
+    desenharPesquisa();
+  });
+  $("pq-parar").addEventListener("click", () => { S.pesq.parar = true; $("pq-prog").textContent = "Parando depois da página atual…"; });
+  $("pq-ler").addEventListener("click", async () => {
+    if ($("pq-ler").getAttribute("aria-disabled") === "true" || S.pesq.lendo || !S.pesq.dados) return;
+    const alvos = S.pesq.dados.resultados.filter((x) => x.marcado !== false && !(S.pesq.leituras[x.posicao] || {}).ok);
+    if (!alvos.length) { toast("Nada marcado para ler (ou tudo já foi lido).", "info"); return; }
+    S.pesq.lendo = true;
+    S.pesq.parar = false;
+    $("pq-parar").hidden = false;
+    $("pq-ler").setAttribute("aria-disabled", "true");
+    $("pq-enviar").setAttribute("aria-disabled", "true");
+    const js = Q.motor.value === "navegador";
+    let feitas = 0, interrompida = "";
+    for (const x of alvos) {
+      if (S.pesq.parar) break;
+      $("pq-prog").textContent = `Lendo ${feitas + 1} de ${alvos.length}: ${hostDe(x.url)}…`;
+      anunciar(`Lendo ${feitas + 1} de ${alvos.length}`);
+      // terceiros: a URL veio do índice de busca, então a guarda de endereço interno vale mesmo com --allow-private
+      const r = await api("/api/ler", { url: x.url, formato: "markdown", max_chars: 20000, timeout: 30, js, terceiros: true });
+      const codigo = r.erro && r.erro.code;
+      if (codigo === "RSP-I001") {  // navegador ocupado em outra leitura: para sem marcar esta nem as próximas
+        interrompida = "o navegador está ocupado com outra leitura; tente de novo em instantes";
+        break;
+      }
+      if (r.rede || (!r.ok && r.erro && r.erro.message === MSG_SEM_TOKEN)) {  // painel fora do ar: não insiste
+        interrompida = r.erro.message;
+        break;
+      }
+      S.pesq.leituras[x.posicao] = r;
+      feitas++;
+      desenharPesquisa();
+      if (feitas < alvos.length && !S.pesq.parar) await new Promise((ok) => setTimeout(ok, 1000));  // educado com os sites
+    }
+    S.pesq.lendo = false;
+    $("pq-parar").hidden = true;
+    if (TOKEN && $("sem-token").hidden) {  // com o token caído, marcarSemToken() manda: os botões ficam travados
+      $("pq-ler").removeAttribute("aria-disabled");
+      $("pq-enviar").removeAttribute("aria-disabled");
+    }
+    const ok = alvos.filter((x) => (S.pesq.leituras[x.posicao] || {}).ok).length;
+    $("pq-prog").textContent = `${ok} de ${feitas} página(s) lidas${S.pesq.parar ? " (parado)" : ""}.`
+      + (interrompida ? ` Interrompido: ${interrompida}.` : "");
+    if (interrompida) toast("Leitura interrompida: " + interrompida, "erro");
+    anunciar($("pq-prog").textContent);
+  });
+  function pesqMarkdown() {
+    const r = S.pesq.dados;
+    const lidas = Object.values(S.pesq.leituras).filter((l) => l.ok).length;
+    const linhas = [`# Pesquisa: ${r.consulta}`, "", `URLs: ${r.provedor} · ${S.pesq.quando} · ${r.resultados.length} resultados, ${lidas} lidos`, ""];
+    for (const x of r.resultados) {
+      linhas.push(`## ${x.posicao}. ${x.titulo}`, "", `<${x.url}>`, "");
+      if (x.descricao) linhas.push(`> ${x.descricao}`, "");
+      const l = S.pesq.leituras[x.posicao];
+      if (!l) continue;
+      if (!l.ok) { const e = l.erro || {}; linhas.push(`*Não lido: ${e.code ? e.code + ": " : ""}${e.message || ""}*`, ""); continue; }
+      linhas.push((l.conteudo || "").trim(), "");
+      if (l.truncado) linhas.push("*[conteúdo truncado]*", "");
+    }
+    return linhas.join("\n").trimEnd() + "\n";
+  }
+  function pesqJsonl() {
+    const r = S.pesq.dados;
+    return r.resultados.map((x) => {
+      const l = S.pesq.leituras[x.posicao];
+      const linha = { consulta: r.consulta, posicao: x.posicao, url: x.url, titulo: x.titulo, descricao: x.descricao, idade: x.idade || null };
+      if (l) {
+        Object.assign(linha, {
+          ok: !!l.ok, status: l.status ?? null, url_final: l.url_final ?? null, erro: l.ok ? null : (l.erro || null),
+          conteudo: l.ok ? l.conteudo || "" : "", truncado: !!l.truncado,
+        });
+      }
+      linha.coletado_em = S.pesq.quando;
+      return JSON.stringify(linha);
+    }).join("\n") + "\n";
+  }
+  $("pq-md").addEventListener("click", () => {
+    if (!S.pesq.dados) return;
+    baixar(new Blob([pesqMarkdown()], { type: "text/markdown;charset=utf-8" }), `pesquisa-${carimbo()}.md`);
+  });
+  $("pq-jsonl").addEventListener("click", () => {
+    if (!S.pesq.dados) return;
+    baixar(new Blob([pesqJsonl()], { type: "application/x-ndjson;charset=utf-8" }), `pesquisa-${carimbo()}.jsonl`);
+  });
+
   // --- Histórico ---------------------------------------------------------------------------------------------------
   const lembrarHist = () => lembrar("hist-on") === "1";
   function entradaLocal(e) {
@@ -1378,7 +1598,8 @@
           $("h-detalhe").hidden = false;
           $("h-det-t").focus();
         });
-        tb.append(el("tr", {}, el("td", {}, e.tipo), el("td", { class: "mono", title: e.url }, u ? u.host + u.pathname : e.url), resultado, el("td", {}, e.ms == null ? "" : `${fmt(e.ms)} ms`), el("td", {}, hora(e.quando)), el("td", {}, bt)));
+        const alvoTxt = e.tipo === "pesquisa" ? `“${(e.params || {}).consulta || ""}”` : u ? u.host + u.pathname : e.url;
+        tb.append(el("tr", {}, el("td", {}, e.tipo), el("td", { class: e.tipo === "pesquisa" ? "" : "mono", title: e.tipo === "pesquisa" ? alvoTxt : e.url }, alvoTxt), resultado, el("td", {}, e.ms == null ? "" : `${fmt(e.ms)} ms`), el("td", {}, hora(e.quando)), el("td", {}, bt)));
       }
       t.append(tb);
       raiz.append(t);
@@ -1418,7 +1639,16 @@
     const e = S.hist.sel;
     if (!e) return;
     const p = e.params || {};
-    if (e.tipo === "crawl") {
+    if (e.tipo === "pesquisa") {
+      Q.consulta.value = p.consulta || "";
+      Q.limite.value = String(p.limite || 10);
+      Q.dominio.value = String(p.max_por_dominio || 0);
+      Q.pais.value = p.pais || "";
+      Q.idioma.value = p.idioma || "";
+      Q.recencia.value = p.recencia || "";
+      ir("pesquisa");
+      Q.consulta.focus();
+    } else if (e.tipo === "crawl") {
       $("c-url").value = e.url;
       ir("crawl");
     } else {
@@ -1559,6 +1789,7 @@
     $("ler-corpo-dica").textContent = `até ${fmt(LIM.max_corpo)} caracteres`;
     ajustarLer();
     contarCampos();
+    avisoChave();
   }
 
   // --- início ----------------------------------------------------------------------------------------------------

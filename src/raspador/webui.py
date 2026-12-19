@@ -26,6 +26,7 @@ memória desta execução (URL sem usuário e senha, sem corpo).
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hmac
 import itertools
 import json
@@ -40,7 +41,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit, urlunsplit
 
-from raspador import __version__, erros, http
+from raspador import __version__, busca, erros, http
 from raspador import webui_crawl as wc
 from raspador._captura import JPEG_QUALITY, MAX_SCREENSHOT_BYTES, MAX_SCREENSHOT_HEIGHT
 from raspador._redact import mask_proxy
@@ -89,6 +90,31 @@ _POLITICA: dict[str, tuple[type | tuple[type, ...], Any]] = {
     "robots_txt_obey": (bool, True),
     "policy_override": ((str, type(None)), None),
 }
+
+
+def _info_pesquisa(proxy: str | None = None) -> dict[str, Any]:
+    """Provedor que a pesquisa usaria agora; sem chave da Brave, a You.com grátis. Nunca expõe a chave."""
+    base: dict[str, Any] = {
+        "variavel": busca.CHAVE_ENV,
+        "variavel_provedor": busca.PROVEDOR_ENV,
+        "limite": list(busca.LIMITE),
+        "origem": busca.origem_provedor(),  # o aviso do painel muda se a escolha veio da variável
+    }
+    try:
+        escolhido = busca.escolher_provedor()
+    except busca.ErroBusca as e:  # RASPADOR_SEARCH_PROVIDER inválida
+        return {**base, "disponivel": False, "id": None, "provedor": None, "erro": erros.sem_codigo(e)}
+    try:
+        busca.preparar(escolhido, proxy)
+    except Exception as e:  # brave sem chave; you sem o cliente MCP ou com proxy que ele não aceita
+        return {
+            **base,
+            "disponivel": False,
+            "id": escolhido,
+            "provedor": busca.NOMES[escolhido],
+            "erro": erros.sem_codigo(e),
+        }
+    return {**base, "disponivel": True, "id": escolhido, "provedor": busca.NOMES[escolhido]}
 
 
 __all__ = ["EntradaInvalida", "Painel", "make_server", "open_url"]
@@ -293,6 +319,7 @@ class Painel:
         rotas = {
             "/api/info": self._info,
             "/api/ler": self._ler,
+            "/api/pesquisa": self._pesquisa,
             "/api/enviar": self._enviar,
             "/api/captura": self._captura,
             "/api/politica": self._politica,
@@ -363,6 +390,8 @@ class Painel:
                 "max_corpo": MAX_CORPO,
             },
             "formatos": list(FORMATOS),
+            # nunca a chave: só qual provedor vale no ambiente de quem iniciou o painel
+            "pesquisa": _info_pesquisa(self.proxy),
         }
 
     # --- histórico ---------------------------------------------------------------------------------------------
@@ -401,11 +430,22 @@ class Painel:
 
     def _ler(self, dados: dict[str, Any]) -> dict[str, Any]:
         navegador = {"pierce_shadow", "wait_selector", "network_idle", "disable_resources"}
-        desconhecidos = set(dados) - {"url", "css_selector", "js", "formato", "max_chars", "timeout", *navegador}
+        desconhecidos = set(dados) - {
+            "url",
+            "css_selector",
+            "js",
+            "formato",
+            "max_chars",
+            "timeout",
+            "terceiros",
+            *navegador,
+        }
         if desconhecidos:
             raise EntradaInvalida(f"campos desconhecidos: {', '.join(sorted(desconhecidos))}")
         url, selector, formato, max_chars, timeout = self._comuns(dados)
         js = _campo(dados, "js", bool, False)
+        # URL vinda de terceiros (resultado de pesquisa): a guarda de endereço interno vale mesmo com --allow-private
+        terceiros = _campo(dados, "terceiros", bool, False)
         opcoes: dict[str, Any] = {}
         for nome in ("pierce_shadow", "network_idle", "disable_resources"):
             if _campo(dados, nome, bool, False):
@@ -419,8 +459,59 @@ class Painel:
             raise EntradaInvalida(f"{', '.join(sorted(opcoes))} só vale com js=true (navegador)")
         params = {"css_selector": selector, "formato": formato, "js": js, **opcoes}
         inicio = time.monotonic()
-        r = self._buscar(url, selector, formato, max_chars, timeout, js, opcoes, None)
+        r = self._buscar(url, selector, formato, max_chars, timeout, js, opcoes, None, so_publico=terceiros)
         self._registrar("ler", url, params, r, r.get("ms") or round((time.monotonic() - inicio) * 1000))
+        return r
+
+    def _pesquisa(self, dados: dict[str, Any]) -> dict[str, Any]:
+        """Só a busca (Brave ou You.com, conforme o ambiente). Cada resultado é lido depois por `/api/ler`."""
+        permitidos = {"consulta", "limite", "pais", "idioma", "recencia", "max_por_dominio"}
+        desconhecidos = set(dados) - permitidos
+        if desconhecidos:
+            raise EntradaInvalida(f"campos desconhecidos: {', '.join(sorted(desconhecidos))}")
+        consulta = _campo(dados, "consulta", str, "")
+        limite = _campo(dados, "limite", int, 10)
+        pais = _campo(dados, "pais", (str, type(None)), None) or None
+        idioma = _campo(dados, "idioma", (str, type(None)), None) or None
+        recencia = _campo(dados, "recencia", (str, type(None)), None) or None
+        max_dom = _campo(dados, "max_por_dominio", (int, type(None)), 2) or None
+        params = {
+            "consulta": consulta[: busca.MAX_CONSULTA],
+            "limite": limite,
+            "pais": pais,
+            "idioma": idioma,
+            "recencia": recencia,
+            "max_por_dominio": max_dom,
+        }
+        inicio = time.monotonic()
+        try:
+            pesquisa = busca.buscar(
+                consulta,
+                limite=limite,
+                pais=pais,
+                idioma=idioma,
+                recencia=recencia,  # type: ignore[arg-type]
+                max_por_dominio=max_dom,
+                contact=self.contact,
+                proxy=self.proxy,
+            )
+        except Exception as e:
+            descrito = _descrever(e)
+            if descrito is None:
+                raise
+            ms = round((time.monotonic() - inicio) * 1000)
+            self._registrar("pesquisa", "", params, descrito, ms)
+            return descrito
+        ms = round((time.monotonic() - inicio) * 1000)
+        r = {
+            "ok": True,
+            "consulta": pesquisa.consulta,
+            "provedor": pesquisa.provedor,
+            "chamadas_api": pesquisa.chamadas_api,
+            "ms": ms,
+            "resultados": [dataclasses.asdict(x) for x in pesquisa.resultados],
+        }
+        self._registrar("pesquisa", "", params, r, ms)
         return r
 
     def _enviar(self, dados: dict[str, Any]) -> dict[str, Any]:
@@ -472,11 +563,11 @@ class Painel:
             raise EntradaInvalida(f"formato precisa ser um de {', '.join(FORMATOS)}")
         return url, selector, formato, max_chars, timeout
 
-    def _guardas(self, url: str, *seletores: str | None) -> None:
+    def _guardas(self, url: str, *seletores: str | None, so_publico: bool = False) -> None:
         http.check_url(url)
         for s in seletores:
             check_selector(s)
-        if not self.allow_private:
+        if so_publico or not self.allow_private:
             http.check_public_url(url)
 
     def _buscar(
@@ -489,10 +580,12 @@ class Painel:
         js: bool,
         opcoes: dict[str, Any],
         escrita: tuple[str, dict[str, Any]] | None,
+        so_publico: bool = False,
     ) -> dict[str, Any]:
         inicio = time.monotonic()
+        privado = self.allow_private and not so_publico
         try:
-            self._guardas(url, selector, opcoes.get("wait_selector"))
+            self._guardas(url, selector, opcoes.get("wait_selector"), so_publico=so_publico)
             if js:
                 # um navegador por vez, sem fila: uma página que prende o navegador não trava os próximos pedidos
                 if not self._navegador.acquire(blocking=False):
@@ -500,7 +593,7 @@ class Painel:
                 try:
                     # public_target: o alvo é conferido de novo no IP que o proxy de saída vai usar (rebinding)
                     with _browser_session()(
-                        self.contact, allow_private=self.allow_private, public_target=True, **self._saida
+                        self.contact, allow_private=privado, public_target=True, **self._saida
                     ) as b:
                         page = b.fetch(url, timeout=timeout * 1000, **opcoes)
                 finally:

@@ -786,3 +786,86 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
   Se a URL inicial foi lida e só um link posterior teve robots inalcançável, o crawl segue "concluído" e o evento
   fica na lista.
 - Não muda: robots inalcançável continua fechando o site (fail closed); nenhuma página é buscada.
+
+## 2026-12-18: Pesquisa por tema (`raspador tema`, MCP `search_web`, tela do painel)
+
+- Contexto: o raspador só lia URLs dadas. Para "raspar por tema" faltava a etapa de descoberta. Raspar a página de
+  resultados de um buscador não serve: o robots.txt do Google nega `/search` e contornar isso é evasão.
+- Decisão: descoberta pela Brave Search API (API oficial, chave própria do usuário), leitura pelo caminho de sempre.
+  Módulo `busca.py` com `buscar` (consulta) e `ler`/`ler_todos` (cada resultado via `http.get` ou navegador, com
+  robots.txt, guarda de endereço interno, limite de tamanho e o sanitizador do MCP). CLI `raspador tema`, ferramenta
+  MCP `search_web` (só busca; o modelo lê com `make_request`) e tela "Pesquisar tema" no painel (rota
+  `/api/pesquisa` só busca; a leitura volta por `/api/ler`).
+- A chamada à API não passa pelo robots.txt: é um contrato com chave, não raspagem. Em troca, host fixo, sem seguir
+  redirect, `retries=1` (cada tentativa gasta cota), User-Agent do raspador e o mesmo proxy fixo das leituras.
+- Chave só do ambiente (`RASPADOR_SEARCH_KEY`): sem opção de CLI (histórico do shell, `ps`), sem campo no painel,
+  sem parâmetro no MCP. O `/api/info` diz só se ela existe. Mensagem de erro da API passa por redação e troca a chave
+  por `***` se a API a ecoar.
+- Limites contra varredura em massa: até 50 resultados por consulta, até 10 chamadas por consulta (o `offset` da
+  API vai de 0 a 9), parada quando `query.more_results_available` é falso (página incompleta só encerra se o campo
+  faltar: `count` é máximo, não promessa), teto por domínio (padrão 2 na CLI e no painel), intervalo entre
+  leituras (padrão 1 s, mínimo 0,5 s na CLI; 1 s fixo no painel), HTTP 429 da API sem nova tentativa (`RSP-S004`),
+  e no MCP uma consulta à API por chamada de `search_web` e um teto de 50 por execução do servidor (validação e chave
+  ausente não contam), contra página que induza o modelo a gastar a cota em laço.
+- Painel: a leitura dos resultados manda `terceiros: true` ao `/api/ler`, que então aplica a guarda de endereço
+  interno mesmo com `--allow-private` (a URL veio do índice, não do usuário). Navegador ocupado (`RSP-I001`)
+  interrompe a fila em vez de marcar o resto como falha.
+- Códigos novos `RSP-S001` a `RSP-S005` (prefixo S de "search"), descritos em `erros.descrever` como os demais.
+- Alternativas descartadas: Google Programmable Search (exige conta Google e um mecanismo de busca configurado),
+  Tavily/Exa (voltados a LLM, menos neutros como índice), SerpAPI e afins (raspam o Google por trás: evasão
+  terceirizada).
+- Limite conhecido: o raspador não sabe o plano do usuário na Brave; os termos sobre armazenar resultados ficam com
+  ele (o README avisa). Sem teste contra a API real nesta sessão (não havia chave); o contrato testado é o da
+  documentação pública da Brave (`X-Subscription-Token`, `count` até 20, `offset` até 9, `web.results`,
+  `query.more_results_available`, `X-RateLimit-Reset`).
+
+## 2026-12-18: Segundo provedor de busca, grátis: MCP da You.com
+
+- Contexto: a Brave Search API pede cartão mesmo no plano grátis; o usuário pediu uma opção sem custo e sem cartão.
+  Pesquisa de 18/12/2026 (páginas de preço, termos e robots.txt, com revisão adversarial): Google Custom Search
+  fechado para clientes novos, Bing aposentado, Mojeek pede cartão, Serper/SerpApi raspam o Google (evasão
+  terceirizada), DuckDuckGo/Startpage/Qwant negam busca automatizada no robots.txt ou têm anti-bot. Sem cartão e
+  compatíveis: Exa e Tavily (com cadastro por e-mail) e o MCP gratuito da You.com (sem cadastro nenhum). O usuário
+  escolheu a You.com.
+- Decisão: provedor `you` em `busca.py`, falando com `https://api.you.com/mcp/free` pelo cliente MCP oficial
+  (`mcp.Client` + `streamable_http_client`), ferramenta `you-search`. Cliente `httpx2` com o User-Agent do
+  raspador, `trust_env=False`, sem redirect automático e o mesmo proxy fixo das leituras. Uma chamada por pesquisa
+  (`count` até 100; com teto por domínio pede 100 para sobrar depois do filtro); `--pais`/`--idioma` viram
+  `loc:`/`lang:` na consulta, que a ferramenta mapeia, e o limite de 400 caracteres vale depois disso.
+- Escolha do provedor: argumento (`--provedor`), depois `RASPADOR_SEARCH_PROVIDER`; sem nenhum, `brave` se houver
+  `RASPADOR_SEARCH_KEY`, senão `you`. Quem já tem a chave não muda de comportamento.
+- Erros: recusa por limite ("Rate limited", "Free tier limit exceeded", HTTP 429) vira `RSP-S004` sem nova
+  tentativa; o resto, `RSP-S005`, com redação. Exceções do anyio chegam em grupo: a classificação percorre o grupo e
+  a cadeia de causas.
+- Limite conhecido, medido: a documentação fala em cerca de 100 consultas por dia, mas no teste real de 18/12/2026
+  a terceira chamada do dia já voltou "Free tier limit exceeded" (a primeira voltou "Rate limited", a segunda trouxe
+  resultados). A cota grátis é pequena, compartilhada de forma não documentada e sem garantia; serve para uso
+  ocasional. Para volume, a Brave (ou, num próximo passo, Exa/Tavily, grátis com cadastro por e-mail).
+- Revisão adversarial (workflow, 10 achados confirmados), corrigida:
+  - O cliente MCP transforma HTTP 429/5xx em erro JSON-RPC genérico: um gancho de resposta do `httpx2` anota o
+    status real, e a mensagem do erro JSON-RPC também é conferida contra o padrão de limite. `ReadTimeout` do
+    `httpx2` (que não herda de `TimeoutError`) conta como timeout.
+  - O provedor depende do extra `[mcp]`: sem ele, `RSP-S001` de uso com a dica de instalação, antes da rede, e o
+    painel mostra a pesquisa como indisponível.
+  - O proxy passa por `policy.check_proxy`, como nas leituras; socks4/socks4a e SOCKS sem `socksio` são recusados
+    com erro de uso em vez de falha de rede.
+  - `buscar(..., chave=...)` sem provedor escolhe a Brave; `--provedor` não lê mais a variável pelo Click (que
+    diferencia maiúsculas): `escolher_provedor` normaliza a variável igual para CLI, MCP e painel.
+  - O painel diz se a You.com veio da variável ou do padrão; os textos não prometem mais "100 por dia".
+- Testes: `_chamar_you` falso por padrão (um fixture autouse falha o teste se algo tentar a rede), interpretação
+  real com transporte falso, o cliente MCP real sobre `httpx2.MockTransport` (429, 503, 302, timeout) e um teste de
+  ponta a ponta de `busca.buscar` contra um servidor MCP local em memória (`httpx2.ASGITransport`), que confere a
+  ferramenta, os argumentos e o User-Agent que chegou ao servidor.
+
+## 2026-12-18: Pesquisa por tema sem custo pelo agente (skill)
+
+- Contexto: a Brave pede cartão e a cota grátis da You.com esgotou na terceira chamada do dia. O usuário não quer
+  custo nem cadastro.
+- Decisão: dentro do Claude Code, a descoberta usa a busca do próprio agente (`WebSearch`), já paga pela assinatura,
+  e a leitura usa o `make_request` do raspador. Registrado na skill `raspador` ("Pesquisar um tema sem custo"), sem
+  código novo. Validado em 18/12/2026 com "energia solar no Brasil": 2 consultas, 8 fontes escolhidas, 6 lidas e 2
+  recusadas pelo robots.txt (S&P Global e EIA, `RSP-R001`).
+- Regra explícita: fonte recusada pelo robots.txt não é lida por outra ferramenta do agente (`WebFetch`, navegador,
+  cache). Sem essa regra, o agente poderia contornar a política do raspador usando uma ferramenta que não é dele.
+- Limite: só vale com agente. A CLI e o painel continuam dependendo de uma API de busca (Brave, You.com, ou Exa e
+  Tavily, que são grátis com cadastro, num próximo passo).

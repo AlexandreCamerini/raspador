@@ -72,6 +72,10 @@ def descrever(e: BaseException, canal: Canal) -> Falha | None:
 
 
 def _descrever(e: BaseException, canal: Canal) -> Falha | None:
+    from raspador.busca import ErroBusca  # aqui dentro: busca importa este módulo
+
+    if isinstance(e, ErroBusca):
+        return Falha(e.code, sem_codigo(e), e.dica, e.tipo)
     if isinstance(e, PolicyError):
         return Falha(e.code, f"a opção {e.option} não é permitida.", e.alternative, "politica", policy=e)
     if isinstance(e, RobotsUnavailable):  # antes de RobotsDenied: é subclasse
