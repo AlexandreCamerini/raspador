@@ -856,3 +856,16 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
   real com transporte falso, o cliente MCP real sobre `httpx2.MockTransport` (429, 503, 302, timeout) e um teste de
   ponta a ponta de `busca.buscar` contra um servidor MCP local em memória (`httpx2.ASGITransport`), que confere a
   ferramenta, os argumentos e o User-Agent que chegou ao servidor.
+
+## 2026-12-18: Pesquisa por tema sem custo pelo agente (skill)
+
+- Contexto: a Brave pede cartão e a cota grátis da You.com esgotou na terceira chamada do dia. O usuário não quer
+  custo nem cadastro.
+- Decisão: dentro do Claude Code, a descoberta usa a busca do próprio agente (`WebSearch`), já paga pela assinatura,
+  e a leitura usa o `make_request` do raspador. Registrado na skill `raspador` ("Pesquisar um tema sem custo"), sem
+  código novo. Validado em 18/12/2026 com "energia solar no Brasil": 2 consultas, 8 fontes escolhidas, 6 lidas e 2
+  recusadas pelo robots.txt (S&P Global e EIA, `RSP-R001`).
+- Regra explícita: fonte recusada pelo robots.txt não é lida por outra ferramenta do agente (`WebFetch`, navegador,
+  cache). Sem essa regra, o agente poderia contornar a política do raspador usando uma ferramenta que não é dele.
+- Limite: só vale com agente. A CLI e o painel continuam dependendo de uma API de busca (Brave, You.com, ou Exa e
+  Tavily, que são grátis com cadastro, num próximo passo).

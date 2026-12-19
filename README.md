@@ -102,6 +102,10 @@ Quando você não tem o site, só o assunto, `tema` faz duas etapas: uma API de 
 lê cada uma como no `ler`, com robots.txt, User-Agent identificado e sem contorno. Página que nega ou bloqueia fica
 de fora e aparece no relatório com o código do motivo.
 
+Sem custo nenhum, dentro do Claude Code: peça "pesquise <tema> e leia com o raspador". O agente busca com a
+ferramenta de busca dele (`WebSearch`) e lê cada página com o `make_request` do raspador, que respeita o robots.txt.
+A skill `raspador` descreve esse fluxo. Para a CLI e o painel, que rodam sem agente, é preciso uma API de busca.
+
 Dois provedores de busca (`--provedor` ou a variável `RASPADOR_SEARCH_PROVIDER`):
 
 | Provedor | Custo | Configuração | Volume |
