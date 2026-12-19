@@ -259,20 +259,21 @@ def build_server(contact: str | None = None, allow_private: bool = False, allow_
         search_lang: Annotated[str | None, Field(description="ex.: pt-br, en")] = None,
         freshness: busca.Recencia | None = None,
     ) -> str:
-        """Pesquisa um tema na web pela Brave Search API e devolve título, URL e resumo de cada resultado.
-        Não lê as páginas: para ler, chame make_request (ou browser_fetch) em cada URL que interessar. Gasta cota
-        da chave do usuário (RASPADOR_SEARCH_KEY); não repita a mesma busca."""
+        """Pesquisa um tema na web por uma API de busca (Brave Search com a chave do usuário, ou o MCP gratuito da
+        You.com) e devolve título, URL e resumo de cada resultado. Não lê as páginas: para ler, chame make_request
+        (ou browser_fetch) em cada URL que interessar. Cada chamada gasta uma consulta da cota do usuário (a grátis
+        da You.com é pequena e esgota rápido); não repita a mesma busca nem busque em laço."""
 
         async def validar() -> None:
             busca.checar_consulta(query)
             busca.checar_parametros(count, country, search_lang, freshness)
-            busca.obter_chave()
+            busca.preparar()
 
         await _guarded(validar)  # erro de entrada ou chave ausente não gasta cota nem conta no teto
         if buscas["feitas"] >= MAX_BUSCAS:
             raise ToolError(
-                f"RSP-S004: este servidor já fez {MAX_BUSCAS} consultas à API de busca; o teto protege a cota da "
-                "chave do usuário. Quem decide é o usuário: reinicie o servidor para liberar."
+                f"RSP-S004: este servidor já fez {MAX_BUSCAS} consultas à API de busca; o teto protege a cota do "
+                "usuário no provedor de busca. Quem decide é o usuário: reinicie o servidor para liberar."
             )
 
         async def call() -> Any:
@@ -291,7 +292,7 @@ def build_server(contact: str | None = None, allow_private: bool = False, allow_
         pesquisa = await _guarded(call)
         if not pesquisa.resultados:
             return f"Nenhum resultado para {pesquisa.consulta!r}."
-        linhas = [f"{len(pesquisa.resultados)} resultados de {busca.PROVEDOR} para {pesquisa.consulta!r}:", ""]
+        linhas = [f"{len(pesquisa.resultados)} resultados de {pesquisa.provedor} para {pesquisa.consulta!r}:", ""]
         for r in pesquisa.resultados:
             linhas.append(f"{r.posicao}. {r.titulo}")
             linhas.append(f"   {r.url}")

@@ -31,7 +31,6 @@ import hmac
 import itertools
 import json
 import logging
-import os
 import secrets
 import threading
 import time
@@ -91,6 +90,31 @@ _POLITICA: dict[str, tuple[type | tuple[type, ...], Any]] = {
     "robots_txt_obey": (bool, True),
     "policy_override": ((str, type(None)), None),
 }
+
+
+def _info_pesquisa(proxy: str | None = None) -> dict[str, Any]:
+    """Provedor que a pesquisa usaria agora; sem chave da Brave, a You.com grátis. Nunca expõe a chave."""
+    base: dict[str, Any] = {
+        "variavel": busca.CHAVE_ENV,
+        "variavel_provedor": busca.PROVEDOR_ENV,
+        "limite": list(busca.LIMITE),
+        "origem": busca.origem_provedor(),  # o aviso do painel muda se a escolha veio da variável
+    }
+    try:
+        escolhido = busca.escolher_provedor()
+    except busca.ErroBusca as e:  # RASPADOR_SEARCH_PROVIDER inválida
+        return {**base, "disponivel": False, "id": None, "provedor": None, "erro": erros.sem_codigo(e)}
+    try:
+        busca.preparar(escolhido, proxy)
+    except Exception as e:  # brave sem chave; you sem o cliente MCP ou com proxy que ele não aceita
+        return {
+            **base,
+            "disponivel": False,
+            "id": escolhido,
+            "provedor": busca.NOMES[escolhido],
+            "erro": erros.sem_codigo(e),
+        }
+    return {**base, "disponivel": True, "id": escolhido, "provedor": busca.NOMES[escolhido]}
 
 
 __all__ = ["EntradaInvalida", "Painel", "make_server", "open_url"]
@@ -366,13 +390,8 @@ class Painel:
                 "max_corpo": MAX_CORPO,
             },
             "formatos": list(FORMATOS),
-            # nunca a chave: só se ela existe no ambiente de quem iniciou o painel
-            "pesquisa": {
-                "disponivel": bool(os.environ.get(busca.CHAVE_ENV, "").strip()),
-                "provedor": busca.PROVEDOR,
-                "variavel": busca.CHAVE_ENV,
-                "limite": list(busca.LIMITE),
-            },
+            # nunca a chave: só qual provedor vale no ambiente de quem iniciou o painel
+            "pesquisa": _info_pesquisa(self.proxy),
         }
 
     # --- histórico ---------------------------------------------------------------------------------------------
@@ -445,7 +464,7 @@ class Painel:
         return r
 
     def _pesquisa(self, dados: dict[str, Any]) -> dict[str, Any]:
-        """Só a busca (Brave Search API). A leitura de cada resultado volta por `/api/ler`, com as guardas dele."""
+        """Só a busca (Brave ou You.com, conforme o ambiente). Cada resultado é lido depois por `/api/ler`."""
         permitidos = {"consulta", "limite", "pais", "idioma", "recencia", "max_por_dominio"}
         desconhecidos = set(dados) - permitidos
         if desconhecidos:

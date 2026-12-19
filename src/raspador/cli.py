@@ -339,6 +339,12 @@ def ler_cmd(url: str, output: str, css_selector: str | None, js: bool, contact: 
 @click.option("--timeout", default=30, show_default=True, type=click.IntRange(1, 120), help="Timeout em segundos.")
 @click.option("--js", is_flag=True, help="Lê as páginas num navegador (requer raspador install).")
 @click.option(
+    "--provedor",
+    type=click.Choice(["brave", "you"], case_sensitive=False),
+    help="De onde vêm as URLs. Sem a opção vale RASPADOR_SEARCH_PROVIDER; sem ela, brave se RASPADOR_SEARCH_KEY "
+    "existir, senão you (grátis, sem chave, cota pequena).",
+)
+@click.option(
     "--proxy",
     envvar="RASPADOR_PROXY",
     help="Proxy fixo para a busca e as leituras. Com credencial, prefira a variável RASPADOR_PROXY.",
@@ -358,6 +364,7 @@ def tema_cmd(
     max_chars: int,
     timeout: int,
     js: bool,
+    provedor: str | None,
     proxy: str | None,
     contact: str | None,
     verbose: bool,
@@ -365,9 +372,11 @@ def tema_cmd(
     """Pesquisa um tema na web e lê as páginas encontradas.
 
     \b
-    As URLs vêm da Brave Search API (chave na variável RASPADOR_SEARCH_KEY);
-    cada página é lida com a política de sempre: robots.txt, User-Agent
-    identificado, sem contorno de bloqueio. Página negada fica de fora.
+    As URLs vêm de uma API de busca: a Brave Search API (chave em
+    RASPADOR_SEARCH_KEY) ou, sem chave, o MCP gratuito da You.com
+    (cota grátis pequena e sem garantia). Cada página é lida com a política
+    de sempre: robots.txt, User-Agent identificado, sem contorno de
+    bloqueio. Página negada fica de fora.
 
     \b
     Exemplos:
@@ -386,7 +395,9 @@ def tema_cmd(
     if proxy is not None and not proxy.strip():
         raise click.BadParameter("proxy vazio. Tire a variável RASPADOR_PROXY ou informe a URL.", param_hint="--proxy")
     agora = datetime.now(UTC).isoformat(timespec="seconds")
+    alvo = busca.ENDPOINT
     try:
+        alvo = busca.ENDPOINTS[busca.escolher_provedor(provedor)]
         pesquisa = busca.buscar(
             consulta,
             limite=limite,
@@ -397,18 +408,19 @@ def tema_cmd(
             contact=contact,
             proxy=proxy,
             timeout=timeout,
+            provedor=provedor,  # type: ignore[arg-type]
         )
     except Exception as e:
         f = erros.descrever(e, "cli")
         if f is None:
             raise
         if f.policy is not None:
-            ctx.fail(_SAIDA[f.tipo], f.code, str(f.policy), url=busca.ENDPOINT, policy_err=f.policy)
+            ctx.fail(_SAIDA[f.tipo], f.code, str(f.policy), url=alvo, policy_err=f.policy)
             return
-        ctx.fail(_SAIDA[f.tipo], f.code, f.message, url=busca.ENDPOINT, hint=f.hint, detail=f.detail)
+        ctx.fail(_SAIDA[f.tipo], f.code, f.message, url=alvo, hint=f.hint, detail=f.detail)
         return
     total = len(pesquisa.resultados)
-    click.echo(f"{busca.PROVEDOR}: {total} resultados para {pesquisa.consulta!r}.", err=True)
+    click.echo(f"{pesquisa.provedor}: {total} resultados para {pesquisa.consulta!r}.", err=True)
     leituras: list[busca.Leitura] | None = None
     if not so_busca and total:
         leituras = []
@@ -440,7 +452,7 @@ def tema_cmd(
             else:
                 Path(output).write_text(relatorio, encoding="utf-8")
     except OSError as e:
-        ctx.fail(_ui.EXIT_FILE, "RSP-F003", f"não foi possível gravar {output}: {e.strerror}.", url=busca.ENDPOINT)
+        ctx.fail(_ui.EXIT_FILE, "RSP-F003", f"não foi possível gravar {output}: {e.strerror}.", url=alvo)
         return
     # com 0 resultados o arquivo também é gravado (vazio ou só o cabeçalho): -o nunca fica com dado de outra execução
     lidas = sum(1 for x in leituras if x.ok) if leituras is not None else total

@@ -1340,11 +1340,25 @@
     const host = $("pq-sem-chave");
     limpar(host);
     const p = S.info && S.info.pesquisa;
-    if (!p || p.disponivel) { host.hidden = true; return; }
+    if (!p) { host.hidden = true; return; }
+    if (p.disponivel) {
+      if (p.id !== "you") { host.hidden = true; return; }
+      const porVariavel = p.origem === "variavel";
+      host.append(caixa(
+        "aviso", "Pesquisa grátis pela You.com",
+        (porVariavel ? `${p.variavel_provedor}=you: ` : "Sem chave da Brave: ") +
+          "as URLs vêm do MCP gratuito da You.com, sem cadastro. A cota grátis é pequena e sem garantia; se ela recusar por limite (RSP-S004), espere e tente depois.",
+        el("p", {}, "Para mais volume, encerre o painel (Ctrl-C) e abra de novo com a Brave:"),
+        el("pre", { class: "codigo" }, (porVariavel ? `unset ${p.variavel_provedor}\n` : "") + `export ${p.variavel}=sua-chave\nraspador ui`),
+      ));
+      host.hidden = false;
+      return;
+    }
+    if (p.id !== "brave") { host.append(caixa("aviso", "Pesquisa indisponível", p.erro)); host.hidden = false; return; }
     const link = el("a", { href: "https://api-dashboard.search.brave.com", target: "_blank", rel: "noopener noreferrer" }, "api-dashboard.search.brave.com");
     host.append(caixa(
       "aviso", "Pesquisa sem chave configurada",
-      `A pesquisa usa a ${p.provedor} e precisa de uma chave na variável ${p.variavel}.`,
+      `${p.variavel_provedor}=brave pede a ${p.provedor}, que precisa de uma chave na variável ${p.variavel}. Sem essa escolha, a pesquisa usa a You.com grátis.`,
       el("p", {}, "Crie a chave em ", link, ", encerre o painel (Ctrl-C) e abra de novo com a variável definida no mesmo terminal:"),
       el("pre", { class: "codigo" }, `export ${p.variavel}=sua-chave\nraspador ui`),
       "Esta tela não recebe a chave: ela fica só no ambiente de quem inicia o painel.",

@@ -1,7 +1,7 @@
-"""Pesquisa por tema (Brave Search API): a busca descobre URLs; a leitura segue a política de sempre.
+"""Pesquisa por tema (Brave Search API ou You.com): a busca descobre URLs; a leitura segue a política de sempre.
 
-A API é falsa no transporte (mesmo ponto do `site` do conftest): o que os testes conferem é o que o curl_cffi
-receberia. Nenhuma chamada sai para a rede.
+A Brave é falsa no transporte (mesmo ponto do `site` do conftest): o que os testes conferem é o que o curl_cffi
+receberia. A You.com é falsa em `_chamar_you` ou num servidor MCP local. Nenhuma chamada sai para a rede.
 """
 
 import json
@@ -15,6 +15,7 @@ from raspador import _ui, busca, erros
 from raspador.cli import main
 
 CHAVE = "BSA-chave-de-teste-123"
+_CHAMAR_YOU_REAL = busca._chamar_you  # guardado antes do fixture autouse trocar por um guarda
 ROBOTS_OK = (200, "User-agent: *\nAllow: /\n", {})
 
 
@@ -56,6 +57,46 @@ class ApiFalsa:
         return Response(url, body, status, "", {}, headers, {}, encoding="utf-8", method=method, _log=False)
 
 
+class YouFalsa:
+    """Substitui `_chamar_you`: guarda os argumentos e devolve `dados` (ou levanta `erro`)."""
+
+    def __init__(self, dados=None, erro=None):
+        self.dados = dados if dados is not None else {"results": {"web": []}}
+        self.erro = erro
+        self.chamadas: list[dict] = []
+
+    def __call__(self, argumentos, *, contact, proxy, timeout):
+        self.chamadas.append({"argumentos": argumentos, "contact": contact, "proxy": proxy, "timeout": timeout})
+        if self.erro is not None:
+            raise self.erro
+        return self.dados
+
+
+def _item_you(url, titulo="T", descricao="D", **extra):
+    return {"url": url, "title": titulo, "description": descricao, **extra}
+
+
+@pytest.fixture(autouse=True)
+def _sem_rede_you(monkeypatch):
+    """Nenhum teste fala com a You.com de verdade; quem quer o provedor instala `you`."""
+    monkeypatch.delenv(busca.PROVEDOR_ENV, raising=False)
+
+    def proibido(*a, **k):
+        pytest.fail("chamada real à You.com num teste")
+
+    monkeypatch.setattr(busca, "_chamar_you", proibido)
+
+
+@pytest.fixture
+def you(monkeypatch):
+    def instalar(**kw):
+        fake = YouFalsa(**kw)
+        monkeypatch.setattr(busca, "_chamar_you", fake)
+        return fake
+
+    return instalar
+
+
 @pytest.fixture
 def api(monkeypatch):
     def instalar(**kw):
@@ -85,6 +126,7 @@ def api(monkeypatch):
 def test_sem_chave_recusa_antes_de_qualquer_rede(api, monkeypatch):
     fake = api()
     monkeypatch.delenv(busca.CHAVE_ENV)
+    monkeypatch.setenv(busca.PROVEDOR_ENV, "brave")
     with pytest.raises(busca.ErroBusca) as e:
         busca.buscar("energia solar")
     assert e.value.code == "RSP-S001" and e.value.tipo == "uso"
@@ -96,6 +138,7 @@ def test_sem_chave_recusa_antes_de_qualquer_rede(api, monkeypatch):
 def test_chave_em_branco_ou_com_controle_e_recusada(api, monkeypatch, valor):
     api()
     monkeypatch.setenv(busca.CHAVE_ENV, valor)
+    monkeypatch.setenv(busca.PROVEDOR_ENV, "brave")
     with pytest.raises(busca.ErroBusca) as e:
         busca.buscar("x")
     assert e.value.code == "RSP-S001"
@@ -469,6 +512,7 @@ def test_cli_so_busca_nao_le_nada(api, tmp_path):
 def test_cli_sem_chave_sai_com_uso(api, monkeypatch):
     api()
     monkeypatch.delenv(busca.CHAVE_ENV)
+    monkeypatch.setenv(busca.PROVEDOR_ENV, "brave")
     r = CliRunner().invoke(main, ["tema", "energia"])
     assert r.exit_code == _ui.EXIT_USAGE and "RSP-S001" in r.stderr
 
@@ -569,6 +613,7 @@ async def test_mcp_search_web_faz_no_maximo_uma_consulta_por_chamada(api):
 async def test_mcp_search_web_sem_chave_explica(api, monkeypatch):
     api()
     monkeypatch.delenv(busca.CHAVE_ENV)
+    monkeypatch.setenv(busca.PROVEDOR_ENV, "brave")
     r = await _Cliente().call_tool("search_web", {"query": "x"})
     assert r.is_error and "RSP-S001" in _texto(r) and CHAVE not in _texto(r)
 
@@ -619,6 +664,7 @@ def test_painel_info_diz_se_ha_chave_sem_mostrar(api, monkeypatch):
     assert st == 200 and j["pesquisa"]["disponivel"] is True and j["pesquisa"]["variavel"] == busca.CHAVE_ENV
     assert CHAVE not in json.dumps(j)
     monkeypatch.delenv(busca.CHAVE_ENV)
+    monkeypatch.setenv(busca.PROVEDOR_ENV, "brave")
     _, j = _api_painel(_painel(), "/api/info")
     assert j["pesquisa"]["disponivel"] is False
 
@@ -642,6 +688,7 @@ def test_painel_pesquisa_devolve_resultados_e_registra_no_historico(api):
 def test_painel_pesquisa_sem_chave_vira_erro_explicado(api, monkeypatch):
     api()
     monkeypatch.delenv(busca.CHAVE_ENV)
+    monkeypatch.setenv(busca.PROVEDOR_ENV, "brave")
     st, j = _api_painel(_painel(), "/api/pesquisa", {"consulta": "x"})
     assert st == 200 and not j["ok"] and j["erro"]["code"] == "RSP-S001" and j["erro"]["hint"]
 
@@ -684,3 +731,417 @@ def test_painel_le_resultado_de_terceiros_com_guarda_mesmo_com_allow_private(api
 def test_painel_ler_recusa_terceiros_que_nao_e_bool(api):
     st, _ = _api_painel(_painel(), "/api/ler", {"url": "https://a.com/", "terceiros": "sim"})
     assert st == 400
+
+
+# --- provedor: escolha e You.com ------------------------------------------------------------------------------------
+
+
+def test_sem_chave_e_sem_escolha_usa_a_you_gratis(monkeypatch):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    assert busca.escolher_provedor() == "you"
+    monkeypatch.setenv(busca.CHAVE_ENV, CHAVE)
+    assert busca.escolher_provedor() == "brave"
+    monkeypatch.setenv(busca.PROVEDOR_ENV, " You ")
+    assert busca.escolher_provedor() == "you"  # a variável vence a chave
+    assert busca.escolher_provedor("brave") == "brave"  # o argumento vence a variável
+
+
+@pytest.mark.parametrize("valor", ["google", "duckduckgo", ""])
+def test_provedor_desconhecido_e_recusado(valor, monkeypatch):
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.escolher_provedor(valor)
+    assert e.value.code == "RSP-S002"
+    monkeypatch.setenv(busca.PROVEDOR_ENV, "google")
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.preparar()
+    assert busca.PROVEDOR_ENV in str(e.value)
+
+
+def test_preparar_so_exige_chave_da_brave(monkeypatch):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    assert busca.preparar("you") == "you"
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.preparar("brave")
+    assert e.value.code == "RSP-S001"
+
+
+def test_you_mapeia_parametros_numa_chamada_so(you):
+    fake = you(
+        dados={"results": {"web": [_item_you("https://a.com/p", "A", "Resumo", page_age="2026-10-07T12:40:35")]}}
+    )
+    p = busca.buscar(
+        "energia solar",
+        limite=7,
+        pais="br",
+        idioma="pt-br",
+        recencia="semana",
+        contact="ops@exemplo.org",
+        proxy="http://proxy.exemplo:3128",
+        timeout=12,
+        provedor="you",
+    )
+    (chamada,) = fake.chamadas
+    assert chamada["argumentos"] == {"query": "energia solar loc:BR lang:pt", "count": 7, "freshness": "week"}
+    assert chamada["contact"] == "ops@exemplo.org" and chamada["proxy"] == "http://proxy.exemplo:3128"
+    assert chamada["timeout"] == 12
+    assert p.chamadas_api == 1 and p.provedor == busca.PROVEDOR_YOU and p.id_provedor == "you"
+    (r,) = p.resultados
+    assert (r.url, r.titulo, r.descricao, r.idade) == ("https://a.com/p", "A", "Resumo", "2026-10-07T12:40:35")
+
+
+def test_you_pais_all_nao_vira_filtro_e_teto_por_dominio_pede_folga(you):
+    fake = you()
+    busca.buscar("x", limite=5, pais="ALL", max_por_dominio=2, provedor="you")
+    assert fake.chamadas[0]["argumentos"] == {"query": "x", "count": busca.MAX_COUNT_YOU}
+
+
+def test_you_filtra_como_a_brave(you):
+    itens = [
+        _item_you("https://a.com/1"),
+        _item_you("https://a.com/1/#topo"),  # mesma página
+        _item_you("https://a.com/2"),
+        _item_you("https://a.com/3"),  # passa do teto do domínio
+        _item_you("javascript:alert(1)"),
+        _item_you("file:///etc/passwd"),
+        {"url": 3},
+        "lixo",
+        _item_you("https://b.com/", titulo="", descricao="", snippets=["Trecho <b>um</b>", "dois"]),
+    ]
+    you(dados={"results": {"web": itens, "news": [_item_you("https://n.com/")]}})
+    p = busca.buscar("x", limite=10, max_por_dominio=2, provedor="you")
+    assert [r.url for r in p.resultados] == ["https://a.com/1", "https://a.com/2", "https://b.com/"]
+    assert p.resultados[2].titulo == "https://b.com/" and p.resultados[2].descricao == "Trecho um"
+
+
+def test_you_respeita_o_limite(you):
+    you(dados={"results": {"web": [_item_you(f"https://s{i}.com/") for i in range(30)]}})
+    assert len(busca.buscar("x", limite=4, provedor="you").resultados) == 4
+
+
+@pytest.mark.parametrize("dados", [{}, {"results": []}, {"results": {"web": "x"}}])
+def test_you_sem_secao_web_e_zero_resultados(you, dados):
+    you(dados=dados)
+    p = busca.buscar("x", provedor="you")
+    assert p.resultados == [] and p.chamadas_api == 1
+
+
+def test_you_consulta_longa_com_filtros_e_recusada_antes_da_rede(you):
+    fake = you()
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("a" * 395, pais="BR", provedor="you")
+    assert e.value.code == "RSP-S002" and fake.chamadas == []
+
+
+class _Bloco:
+    def __init__(self, text):
+        self.type, self.text = "text", text
+
+
+class _ResultadoFerramenta:
+    def __init__(self, texto, is_error=False, structured=None):
+        self.content, self.is_error, self.structured_content = [_Bloco(texto)], is_error, structured
+
+
+def _instalar_real(monkeypatch, resultado=None, erro=None):
+    """Volta o `_chamar_you` real e troca só o transporte (`_chamar_you_async`): a interpretação é a de verdade."""
+    monkeypatch.setattr(busca, "_chamar_you", _CHAMAR_YOU_REAL)
+
+    async def falso(argumentos, contact, proxy, timeout, status=None):
+        if erro is not None:
+            raise erro
+        return resultado
+
+    monkeypatch.setattr(busca, "_chamar_you_async", falso)
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Error: Rate limited by You.com API. Please try again later.",
+        "Error: Free tier limit exceeded. Please upgrade to continue. Upgrade at: https://you.com/platform.",
+        "HTTP 429 Too Many Requests",
+    ],
+)
+def test_you_limite_de_uso_vira_s004(monkeypatch, texto):
+    _instalar_real(monkeypatch, _ResultadoFerramenta(texto, True))
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("x", provedor="you")
+    assert e.value.code == "RSP-S004" and e.value.tipo == "bloqueio" and busca.PROVEDOR_ENV in (e.value.dica or "")
+
+
+def test_you_outro_erro_vira_s005_redigido(monkeypatch):
+    _instalar_real(monkeypatch, _ResultadoFerramenta("Error: falhou em http://u:segredo@proxy.exemplo:3128", True))
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("x", provedor="you")
+    assert e.value.code == "RSP-S005" and "segredo" not in str(e.value)
+
+
+def test_you_le_o_texto_quando_nao_ha_structured(monkeypatch):
+    corpo = json.dumps({"results": {"web": [_item_you("https://a.com/")]}})
+    _instalar_real(monkeypatch, _ResultadoFerramenta(corpo))
+    assert [r.url for r in busca.buscar("x", provedor="you").resultados] == ["https://a.com/"]
+
+
+@pytest.mark.parametrize("texto", ["não é json", "[1, 2]", ""])
+def test_you_resposta_fora_do_formato_vira_s005(monkeypatch, texto):
+    _instalar_real(monkeypatch, _ResultadoFerramenta(texto))
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("x", provedor="you")
+    assert e.value.code == "RSP-S005"
+
+
+def _erro_status(status):
+    import httpx2
+
+    req = httpx2.Request("POST", busca.ENDPOINT_YOU)
+    return httpx2.HTTPStatusError("x", request=req, response=httpx2.Response(status, request=req))
+
+
+@pytest.mark.parametrize(
+    ("erro", "code", "trecho"),
+    [
+        (ExceptionGroup("tg", [_erro_status(429)]), "RSP-S004", "limite"),
+        (ExceptionGroup("tg", [ExceptionGroup("in", [_erro_status(503)])]), "RSP-S005", "HTTP 503"),
+        (TimeoutError(), "RSP-S005", "não respondeu"),
+        (ConnectionError("recusada"), "RSP-S005", "ConnectionError"),
+    ],
+)
+def test_you_falha_de_transporte_e_classificada(monkeypatch, erro, code, trecho):
+    _instalar_real(monkeypatch, erro=erro)
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("x", provedor="you")
+    assert e.value.code == code and trecho in str(e.value)
+
+
+def test_config_http_da_you_identifica_e_ignora_o_ambiente():
+    c = busca._config_http("ops@exemplo.org", "http://proxy.exemplo:3128", 9)
+    assert c["trust_env"] is False and c["follow_redirects"] is False and c["proxy"] == "http://proxy.exemplo:3128"
+    assert c["headers"]["User-Agent"].startswith("raspador/") and "ops@exemplo.org" in c["headers"]["User-Agent"]
+    assert "proxy" not in busca._config_http(None, None, 9)
+
+
+def _servidor_you(recebido):
+    """Servidor MCP local com a ferramenta `you-search`, servido em memória; anota o User-Agent que chegou."""
+    from mcp.server.mcpserver import MCPServer
+
+    servidor = MCPServer(name="you-falso")
+
+    @servidor.tool(name="you-search")
+    def you_search(query: str, count: int = 30, freshness: str | None = None) -> dict:
+        recebido.update(query=query, count=count, freshness=freshness)
+        return {"results": {"web": [_item_you("https://a.com/p", "Página A", "Resumo")]}}
+
+    app = servidor.streamable_http_app(host="127.0.0.1")
+
+    async def anotando(scope, receive, send):
+        if scope["type"] == "http":
+            cabecalhos = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
+            recebido.setdefault("uas", []).append(cabecalhos.get("user-agent", ""))
+        await app(scope, receive, send)
+
+    return app, anotando
+
+
+def test_you_protocolo_mcp_de_ponta_a_ponta(monkeypatch):
+    """`busca.buscar` de verdade (asyncio.run, cliente MCP oficial, interpretação) contra um servidor MCP local."""
+    import httpx2
+
+    recebido: dict = {}
+    app, anotando = _servidor_you(recebido)
+    config_original, async_original = busca._config_http, busca._chamar_you_async
+
+    def em_memoria(contact, proxy, timeout):
+        return {**config_original(contact, proxy, timeout), "transport": httpx2.ASGITransport(app=anotando)}
+
+    async def com_servidor(*args):
+        async with app.router.lifespan_context(app):  # sobe o gerenciador de sessões no loop do asyncio.run
+            return await async_original(*args)
+
+    monkeypatch.setattr(busca, "_chamar_you", _CHAMAR_YOU_REAL)
+    monkeypatch.setattr(busca, "_config_http", em_memoria)
+    monkeypatch.setattr(busca, "_chamar_you_async", com_servidor)
+    monkeypatch.setattr(busca, "ENDPOINT_YOU", "http://127.0.0.1:8000/mcp")
+    p = busca.buscar("energia", limite=5, pais="BR", recencia="mes", contact="ops@exemplo.org", provedor="you")
+    assert [r.url for r in p.resultados] == ["https://a.com/p"] and p.resultados[0].titulo == "Página A"
+    assert recebido["query"] == "energia loc:BR" and recebido["count"] == 5 and recebido["freshness"] == "month"
+    assert recebido["uas"] and all(ua.startswith("raspador/") and "ops@exemplo.org" in ua for ua in recebido["uas"])
+
+
+def _transporte_falso(monkeypatch, handler):
+    """Cliente MCP real sobre um transporte HTTP falso: o erro chega como o cliente de verdade o entrega."""
+    import httpx2
+
+    original = busca._config_http
+    monkeypatch.setattr(busca, "_chamar_you", _CHAMAR_YOU_REAL)
+    monkeypatch.setattr(
+        busca, "_config_http", lambda c, p, t: {**original(c, p, t), "transport": httpx2.MockTransport(handler)}
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "corpo", "code", "trecho"),
+    [
+        (429, "Too Many Requests", "RSP-S004", "limite"),
+        (503, "indisponível", "RSP-S005", "HTTP 503"),
+        (302, "", "RSP-S005", "HTTP"),
+    ],
+)
+def test_you_status_http_real_e_classificado(monkeypatch, status, corpo, code, trecho):
+    import httpx2
+
+    _transporte_falso(
+        monkeypatch, lambda req: httpx2.Response(status, text=corpo, headers={"Location": "https://x.com/"})
+    )
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("x", provedor="you", timeout=5)
+    assert e.value.code == code and trecho in str(e.value)
+
+
+def test_you_timeout_do_httpx_vira_mensagem_de_timeout(monkeypatch):
+    import httpx2
+
+    def lento(req):
+        raise httpx2.ReadTimeout("devagar", request=req)
+
+    _transporte_falso(monkeypatch, lento)
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("x", provedor="you", timeout=5)
+    assert e.value.code == "RSP-S005" and "não respondeu em 5 s" in str(e.value)
+
+
+def test_you_erro_jsonrpc_de_limite_vira_s004(monkeypatch):
+    from mcp.shared.exceptions import MCPError
+
+    erro = ExceptionGroup("tg", [ExceptionGroup("in", [MCPError(code=-32603, message="Rate limited by You.com API")])])
+    _instalar_real(monkeypatch, erro=erro)
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("x", provedor="you")
+    assert e.value.code == "RSP-S004"
+
+
+def test_you_sem_cliente_mcp_e_erro_de_uso_antes_da_rede(you, monkeypatch):
+    import importlib.util
+
+    fake = you()
+    real = importlib.util.find_spec
+    monkeypatch.setattr(busca.importlib.util, "find_spec", lambda nome, *a: None if nome == "mcp" else real(nome, *a))
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("x", provedor="you")
+    assert e.value.code == "RSP-S001" and e.value.tipo == "uso" and "[mcp]" in (e.value.dica or "")
+    assert fake.chamadas == []
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    _, j = _api_painel(_painel(), "/api/info")
+    assert j["pesquisa"]["disponivel"] is False and j["pesquisa"]["id"] == "you"
+
+
+@pytest.mark.parametrize(
+    ("proxy", "code"),
+    [
+        ("socks4://h:1080", "RSP-S002"),
+        ("socks4a://h:1080", "RSP-S002"),
+        ("socks5h://h:1080", "RSP-S002"),  # sem socksio instalado
+    ],
+)
+def test_you_proxy_socks_que_o_cliente_nao_aceita_e_recusado(you, monkeypatch, proxy, code):
+    import importlib.util
+
+    fake = you()
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        busca.importlib.util, "find_spec", lambda nome, *a: None if nome == "socksio" else real(nome, *a)
+    )
+    with pytest.raises(busca.ErroBusca) as e:
+        busca.buscar("x", provedor="you", proxy=proxy)
+    assert e.value.code == code and fake.chamadas == []
+
+
+def test_you_proxy_malformado_passa_pela_politica(you):
+    from raspador.policy import InvalidProxy
+
+    fake = you()
+    with pytest.raises(InvalidProxy):
+        busca.buscar("x", provedor="you", proxy="http://a@b/c@proxy:8080")
+    assert fake.chamadas == []
+    f = erros.descrever(InvalidProxy("http://a@b/c@proxy:8080"), "cli")
+    assert f is not None and f.code == "RSP-U003"
+
+
+def test_chave_passada_escolhe_a_brave(api, monkeypatch):
+    fake = api(por_offset={0: [_resultado("https://a.com/")]})
+    monkeypatch.delenv(busca.CHAVE_ENV)
+    p = busca.buscar("x", chave=CHAVE)
+    assert p.id_provedor == "brave" and len(fake.chamadas) == 1
+
+
+def test_cli_aceita_provedor_em_maiusculas_e_com_espaco(you, monkeypatch):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    fake = you(dados={"results": {"web": [_item_you("https://a.com/p")]}})
+    assert CliRunner().invoke(main, ["tema", "x", "--so-busca", "--provedor", "YOU"]).exit_code == 0
+    r = CliRunner().invoke(main, ["tema", "x", "--so-busca"], env={busca.PROVEDOR_ENV: " You "})
+    assert r.exit_code == 0, r.output
+    assert len(fake.chamadas) == 2
+    r = CliRunner().invoke(main, ["tema", "x"], env={busca.PROVEDOR_ENV: "google"})
+    assert r.exit_code == _ui.EXIT_USAGE and "RSP-S002" in r.output and busca.PROVEDOR_ENV in r.output
+
+
+def test_painel_info_diz_de_onde_veio_a_escolha(monkeypatch):
+    monkeypatch.setenv(busca.CHAVE_ENV, CHAVE)
+    monkeypatch.setenv(busca.PROVEDOR_ENV, "you")
+    _, j = _api_painel(_painel(), "/api/info")
+    assert j["pesquisa"]["id"] == "you" and j["pesquisa"]["origem"] == "variavel" and CHAVE not in json.dumps(j)
+    monkeypatch.delenv(busca.PROVEDOR_ENV)
+    _, j = _api_painel(_painel(), "/api/info")
+    assert j["pesquisa"]["id"] == "brave" and j["pesquisa"]["origem"] == "padrao"
+
+
+def test_cli_tema_pela_you_sem_chave(you, monkeypatch):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    you(dados={"results": {"web": [_item_you("https://a.com/p", "A")]}})
+    r = CliRunner().invoke(main, ["tema", "energia", "--so-busca"])
+    assert r.exit_code == 0, r.output
+    assert busca.PROVEDOR_YOU in r.stderr and "https://a.com/p" in r.stdout
+
+
+def test_cli_provedor_explicito_e_validado(you):
+    fake = you()
+    r = CliRunner().invoke(main, ["tema", "x", "--provedor", "google"])
+    assert r.exit_code == _ui.EXIT_USAGE and fake.chamadas == []
+    r = CliRunner().invoke(main, ["tema", "x", "--provedor", "brave"], env={busca.CHAVE_ENV: ""})
+    assert r.exit_code == _ui.EXIT_USAGE and "RSP-S001" in r.output and fake.chamadas == []
+
+
+def test_cli_limite_da_you_sai_como_bloqueio(you, monkeypatch):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    you(erro=busca._limite_you())
+    r = CliRunner().invoke(main, ["tema", "energia"])
+    assert r.exit_code == _ui.EXIT_BLOCKED and "RSP-S004" in r.output
+
+
+async def test_mcp_search_web_pela_you_sem_chave(you, monkeypatch):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    fake = you(dados={"results": {"web": [_item_you("https://a.com/p", "Página A")]}})
+    r = await _Cliente().call_tool("search_web", {"query": "energia", "count": 3})
+    assert not r.is_error and busca.PROVEDOR_YOU in _texto(r) and "https://a.com/p" in _texto(r)
+    assert fake.chamadas[0]["argumentos"]["count"] == 3
+
+
+def test_painel_info_mostra_a_you_quando_nao_ha_chave(monkeypatch):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    _, j = _api_painel(_painel(), "/api/info")
+    assert j["pesquisa"]["disponivel"] is True and j["pesquisa"]["id"] == "you"
+    assert j["pesquisa"]["provedor"] == busca.PROVEDOR_YOU
+    monkeypatch.setenv(busca.PROVEDOR_ENV, "google")
+    _, j = _api_painel(_painel(), "/api/info")
+    assert (
+        j["pesquisa"]["disponivel"] is False
+        and j["pesquisa"]["id"] is None
+        and busca.PROVEDOR_ENV in j["pesquisa"]["erro"]
+    )
+
+
+def test_painel_pesquisa_pela_you_usa_o_proxy_do_painel(you, monkeypatch):
+    monkeypatch.delenv(busca.CHAVE_ENV, raising=False)
+    fake = you(dados={"results": {"web": [_item_you("https://a.com/p", "A")]}})
+    st, j = _api_painel(_painel(proxy="http://proxy.exemplo:3128"), "/api/pesquisa", {"consulta": "energia"})
+    assert st == 200 and j["ok"] and j["provedor"] == busca.PROVEDOR_YOU and j["chamadas_api"] == 1
+    assert fake.chamadas[0]["proxy"] == "http://proxy.exemplo:3128"

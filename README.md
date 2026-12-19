@@ -98,34 +98,50 @@ não fique no histórico do shell nem no `ps`.
 
 #### Pesquisar um tema (`raspador tema`)
 
-Quando você não tem o site, só o assunto, `tema` faz duas etapas: a [Brave Search API](https://brave.com/search/api/)
-descobre as páginas e o raspador lê cada uma como no `ler`, com robots.txt, User-Agent identificado e sem contorno.
-Página que nega ou bloqueia fica de fora e aparece no relatório com o código do motivo.
+Quando você não tem o site, só o assunto, `tema` faz duas etapas: uma API de busca descobre as páginas e o raspador
+lê cada uma como no `ler`, com robots.txt, User-Agent identificado e sem contorno. Página que nega ou bloqueia fica
+de fora e aparece no relatório com o código do motivo.
+
+Dois provedores de busca (`--provedor` ou a variável `RASPADOR_SEARCH_PROVIDER`):
+
+| Provedor | Custo | Configuração | Volume |
+|---|---|---|---|
+| `you`: [MCP gratuito da You.com](https://you.com/docs/build-with-agents/mcp-server) | grátis, sem conta nem cartão | nenhuma | pequeno e sem garantia: a documentação fala em cerca de 100 consultas por dia, mas na prática a cota grátis pode esgotar bem antes (`RSP-S004`) |
+| `brave`: [Brave Search API](https://brave.com/search/api/) | plano da Brave (pede cartão) | `RASPADOR_SEARCH_KEY` | o do seu plano |
+
+Sem escolha explícita, vale `brave` se `RASPADOR_SEARCH_KEY` existir, senão `you`.
 
 ```bash
-export RASPADOR_SEARCH_KEY=...   # chave criada em https://api-dashboard.search.brave.com
-raspador tema "energia solar no Brasil" --pais BR --idioma pt-br     # relatório Markdown na tela
+raspador tema "energia solar no Brasil" --pais BR --idioma pt-br     # sem chave: You.com grátis
+export RASPADOR_SEARCH_KEY=...   # opcional: chave criada em https://api-dashboard.search.brave.com
+raspador tema "energia solar no Brasil" --pais BR --idioma pt-br     # com chave: Brave
 raspador tema "python asyncio" -n 20 -o asyncio.jsonl                # um objeto JSON por resultado
 raspador tema "eleições 2026" --recencia semana --so-busca           # só a lista, sem ler as páginas
 ```
 
-- A chave vem só da variável `RASPADOR_SEARCH_KEY`. Não existe opção de linha de comando para ela, para não ficar
-  no histórico do shell nem no `ps`, e o painel e o MCP também não recebem a chave por campo.
-- Até 50 resultados por consulta (`-n`, padrão 10). Cada chamada à API traz até 20 e gasta uma consulta da sua
+- A chave da Brave vem só da variável `RASPADOR_SEARCH_KEY`. Não existe opção de linha de comando para ela, para não
+  ficar no histórico do shell nem no `ps`, e o painel e o MCP também não recebem a chave por campo.
+- Na You.com cada pesquisa é uma chamada só (até 100 resultados por chamada), e `--pais`/`--idioma` viram os
+  filtros `loc:`/`lang:` que a própria You.com aceita na consulta. Limite de uso (`RSP-S004`) não é repetido. Ela
+  usa o cliente MCP, que vem no extra `[mcp]` (`pip install "raspador-compliant[mcp]"`); proxy SOCKS só socks5 ou
+  socks5h, com o pacote `socksio` instalado.
+- Até 50 resultados por consulta (`-n`, padrão 10). Na Brave, cada chamada à API traz até 20 e gasta uma consulta da sua
   cota; com o teto por domínio, resultados repetidos do mesmo site são descartados e pode ser preciso pedir a
   próxima página. O raspador para quando junta o pedido ou a API diz que não há mais, e nunca passa de 10 chamadas.
   HTTP 429 da API (`RSP-S004`) não é repetido; a mensagem diz quando a janela esgotada (por segundo ou mensal)
   volta.
 - `--max-por-dominio` (padrão 2, `0` desliga) espalha a leitura entre sites e poupa cada um; `--intervalo` (padrão
   1 s, mínimo 0,5 s) é a pausa entre uma leitura e a próxima.
-- A chamada à API é um contrato com chave, não raspagem, então não consulta robots.txt; em troca o host é fixo,
-  redirect não é seguido e a saída é a mesma das leituras (User-Agent do raspador e `--proxy`, se houver). As URLs
+- A chamada à API de busca não é raspagem (as duas são APIs oficiais para uso programático), então não consulta
+  robots.txt; em troca o host é fixo, redirect para outro host não é seguido, o proxy do ambiente é ignorado e a
+  saída é a mesma das leituras (User-Agent do raspador e `--proxy`, se houver). As URLs
   devolvidas vêm de terceiros, então passam também pela guarda de endereço interno antes de serem lidas.
 - `-o` aceita `.jsonl` (campos `consulta`, `posicao`, `url`, `titulo`, `descricao`, `idade`, `ok`, `status`,
   `url_final`, `erro`, `conteudo`, `truncado`, `coletado_em`) ou `.md`. Saída 0 com ao menos uma página lida, 4 se
   nada foi lido. Sem resultado, o arquivo é gravado assim mesmo (vazio ou só com o cabeçalho), para não sobrar o de
   uma execução anterior.
-- Os termos da Brave valem para o que você guarda: confira no seu plano se ele permite armazenar resultados.
+- Os termos do provedor valem para o que você guarda: a política de uso da You.com proíbe armazenar ou redistribuir
+  em massa o conteúdo das buscas, e na Brave depende do seu plano.
 
 ### Python
 
@@ -289,8 +305,8 @@ ocultos, metadados, comentários e caracteres invisíveis (largura zero, tags Un
 variação, caracteres de controle e de formato) são removidos.
 Isso reduz, mas não elimina, o risco de prompt injection: texto escondido por CSS externo, posicionado fora da tela ou
 na cor do fundo passa, e instrução em texto visível também. `search_web` só devolve título, URL e resumo de cada
-resultado da Brave Search API (com a chave em `RASPADOR_SEARCH_KEY` no ambiente do servidor); o modelo lê as
-páginas com `make_request`. Para proteger a cota da sua chave de uma página que induza buscas em laço, cada chamada
+resultado do provedor de busca (a Brave, com a chave em `RASPADOR_SEARCH_KEY` no ambiente do servidor, ou a You.com
+grátis sem ela); o modelo lê as páginas com `make_request`. Para proteger a sua cota de uma página que induza buscas em laço, cada chamada
 de `search_web` faz no máximo uma consulta à API e cada execução do servidor faz no máximo 50 (`RSP-S004`); entrada
 inválida ou chave ausente não conta. Já o
 `browser_network_request` devolve o corpo da resposta cru, por exemplo o JSON de uma API, e deve ser tratado como
@@ -372,13 +388,13 @@ cada campo tem uma explicação em linguagem simples, e Ler e Crawl têm exemplo
   pelo Chromium (com `wait_selector`, rede ociosa, Shadow DOM aberto e sem imagens/fontes). Mostra status, URL
   final, tempo, cabeçalhos da resposta (`Set-Cookie` omitido) e o conteúdo sanitizado, para copiar ou baixar. No
   modo **Screenshot**, captura a janela, a página inteira (cortada em 8000 px) ou um elemento, em JPEG.
-- **Pesquisar tema:** o mesmo que `raspador tema`, em duas etapas visíveis. Primeiro a busca na Brave Search API
-  lista as páginas (título, URL e resumo); você desmarca o que não interessa e pede **Ler marcadas**, que lê uma
+- **Pesquisar tema:** o mesmo que `raspador tema`, em duas etapas visíveis. Primeiro a busca (Brave ou You.com) lista
+  as páginas (título, URL e resumo); você desmarca o que não interessa e pede **Ler marcadas**, que lê uma
   página por vez pelo mesmo caminho da tela Ler (com 1 s entre elas), mostrando o status ou o código de quem ficou de
   fora. Essas URLs vêm de terceiros, então passam pela guarda de endereço interno mesmo com `--allow-private`.
   Se o navegador estiver ocupado com outra leitura, a fila para (`RSP-I001`) em vez de marcar o resto como falha.
-  O resultado sai em Markdown ou JSONL. A chave vem de `RASPADOR_SEARCH_KEY` no ambiente de quem iniciou o
-  painel; sem ela, a tela explica como configurar.
+  O resultado sai em Markdown ou JSONL. O provedor é o do ambiente de quem iniciou o painel: com
+  `RASPADOR_SEARCH_KEY`, a Brave; sem ela, a You.com grátis, e a tela avisa do limite pequeno.
 - **Crawl:** um spider genérico com checkpoint. Você dá a URL inicial, o seletor dos links a seguir, o seletor dos
   itens e os campos (`span.t::text`, `a::attr(href)` ou um seletor de elemento, que vira o texto dele), o máximo de
   páginas (até 500) e o ritmo (`download_delay`, concorrência por domínio, `bfs`/`dfs`). Campos `::attr(href)` e
@@ -447,7 +463,7 @@ recusado. Cookies e os demais headers seguem; o robots.txt continua valendo.
 | RSP-M011 | MCP `browser_actions`: digitar em campo de senha, código ou cartão é recusado; preencha você |
 | RSP-M012 | MCP: estado salvo inexistente, já existente sem `overwrite`, link simbólico, permissão aberta ou formato inválido |
 | RSP-I001 … I008 | painel (`raspador ui`): navegador ocupado, crawl já rodando, escrita desligada (use `--allow-write`), job de crawl inexistente, job num estado que não permite o pedido (ou retomado por outro proxy), erro inesperado no crawl, seletor do screenshot sem elemento, screenshot acima de 2 MB |
-| RSP-S001 … S005 | pesquisa por tema: chave da Brave ausente (`RASPADOR_SEARCH_KEY`), consulta ou parâmetro inválido, chave recusada pela API, limite de consultas (HTTP 429 da API ou teto de 50 buscas por execução do MCP), resposta inesperada da API |
+| RSP-S001 … S005 | pesquisa por tema: chave da Brave ausente (`RASPADOR_SEARCH_KEY`), consulta, parâmetro ou provedor inválido, chave recusada pela API, limite de consultas (HTTP 429 da Brave, cota grátis da You.com ou teto de 50 buscas por execução do MCP), falha de rede ou resposta inesperada do provedor |
 | RSP-H\<status\> | o servidor respondeu HTTP 4xx/5xx |
 
 ## Limites conhecidos
