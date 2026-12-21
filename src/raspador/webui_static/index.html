@@ -175,7 +175,6 @@
 
         <div id="ler-res" class="resultado" aria-live="off">
           <div id="ler-vazio" class="cartao vazio">
-            <p class="vazio-ic" aria-hidden="true">⌕</p>
             <p><strong>Nenhuma leitura ainda.</strong></p>
             <ol class="passos">
               <li>Cole o endereço de uma página, ou clique num exemplo acima.</li>
@@ -204,7 +203,7 @@
                 <button type="button" id="ler-copiar" class="secundario">Copiar</button>
                 <button type="button" id="ler-baixar" class="secundario">Baixar</button>
                 <button type="button" id="ler-usar" class="secundario">Usar como seletor no Crawl</button>
-                <button type="button" id="ler-ajuste" class="secundario" hidden>100%</button>
+                <button type="button" id="ler-ajuste" class="secundario" hidden>Tamanho real</button>
               </div>
             </div>
             <div id="ler-p-previa" role="tabpanel" aria-labelledby="aba-previa" tabindex="0" class="painel previa"></div>
@@ -293,8 +292,8 @@
           <div id="job" class="cartao">
             <h2 class="h-sec" id="job-t" tabindex="-1">Job</h2>
             <div id="job-vazio" class="vazio">
-              <p class="vazio-ic" aria-hidden="true">◌</p>
-              <p><strong>Nenhum crawl ainda.</strong> Preencha a configuração, ou use um dos exemplos do topo da tela, e pressione Iniciar crawl.</p>
+              <p id="job-vazio-novo"><strong>Nenhum crawl ainda.</strong> Preencha a configuração, ou use um dos exemplos do topo da tela, e pressione Iniciar crawl.</p>
+              <p id="job-vazio-lista" hidden><strong>Nenhum crawl aberto.</strong> Os jobs desta execução estão na lista abaixo: Abrir mostra o progresso e os itens de um deles. Para rodar outro, preencha a configuração e pressione Iniciar crawl.</p>
               <p class="dica">Aqui aparecem o progresso ao vivo (páginas visitadas, itens extraídos, bloqueios do robots.txt), os botões Pausar, Retomar e Cancelar e, abaixo, a tabela com os itens.</p>
             </div>
             <div id="job-corpo" hidden>
@@ -343,7 +342,7 @@
               </div>
             </div>
             <div id="it-aviso"></div>
-            <div id="it-tabela" class="rola"></div>
+            <div id="it-tabela" class="rola" tabindex="0" role="region" aria-label="Tabela de itens extraídos"></div>
             <div id="it-pag" class="pag"></div>
             <div id="it-detalhe" class="detalhe" hidden>
               <div class="itens-topo">
@@ -420,7 +419,6 @@
 
         <div id="pq-res" class="resultado" aria-live="off">
           <div id="pq-vazio" class="cartao vazio">
-            <p class="vazio-ic" aria-hidden="true">⌕</p>
             <p><strong>Nenhuma pesquisa ainda.</strong></p>
             <ol class="passos">
               <li>Escreva o tema e pressione <strong>Pesquisar</strong>: aparece a lista de páginas, sem ler nada ainda.</li>
@@ -478,7 +476,7 @@
           </div>
         </div>
         <div id="h-msg"></div>
-        <div id="h-tabela" class="rola"></div>
+        <div id="h-tabela" class="rola" tabindex="0" role="region" aria-label="Tabela do histórico"></div>
         <div id="h-detalhe" class="detalhe" hidden>
           <div class="itens-topo">
             <h2 class="h-sec" id="h-det-t" tabindex="-1">Parâmetros</h2>

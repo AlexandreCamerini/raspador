@@ -66,6 +66,8 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
   const fmt = (n) => Number(n || 0).toLocaleString("pt-BR");
+  // "1 página" / "3 páginas": o painel não usa "(s)"
+  const plural = (n, um, varios) => `${fmt(n)} ${Number(n) === 1 ? um : varios}`;
   function truncarMeio(s, n) {
     s = String(s || "");
     if (s.length <= n) return s;
@@ -236,8 +238,9 @@
     return e;
   }
   function caixa(tipo, titulo, ...corpo) {
-    const icone = { aviso: "⚠", ok: "✓", erro: "✕", bloqueio: "⛔" }[tipo];
-    const raiz = el("div", { class: "caixa " + tipo, role: tipo === "aviso" || tipo === "ok" ? "status" : "alert" });
+    // U+FE0E força a forma de texto: o glifo herda a cor do estado em vez de virar emoji colorido
+    const icone = { aviso: "⚠\uFE0E", ok: "✓", erro: "✕", bloqueio: "⛔\uFE0E", info: "ℹ\uFE0E" }[tipo];
+    const raiz = el("div", { class: "caixa " + tipo, role: tipo === "erro" || tipo === "bloqueio" ? "alert" : "status" });
     raiz.append(el("p", { class: "caixa-t", tabindex: "-1" }, el("span", { class: "icone", "aria-hidden": "true" }, icone), titulo));
     for (const c of corpo) raiz.append(typeof c === "string" ? el("p", {}, c) : c);
     return raiz;
@@ -253,7 +256,7 @@
     if (bloq) raiz.append(el("p", { class: "forte" }, "Não há contorno nesta ferramenta."));
     if (code === "RSP-N002") raiz.append(el("p", {}, "Quem libera rede privada é o comando que iniciou o painel; esta tela não tem controle para isso."));
     if (erro.hint) raiz.append(el("p", {}, "O que fazer: " + erro.hint));
-    if (erro.alternative) raiz.append(el("p", {}, "Alternativa: " + erro.alternative));
+    if (erro.alternative && erro.alternative !== erro.hint) raiz.append(el("p", {}, "Alternativa: " + erro.alternative));
     const b = el("button", { type: "button" }, "Copiar erro");
     b.addEventListener("click", () => copiar(`${code || "erro"}: ${erro.message || ""}`, b));
     raiz.append(b);
@@ -522,7 +525,9 @@
     const b = $("ler-enviar");
     if (on) {
       const t0 = Date.now();
-      const atualizar = () => { b.textContent = `${rotulo}… ${Math.round((Date.now() - t0) / 1000)} s (Esc cancela)`; $("ler-carregando-t").textContent = b.textContent; };
+      // o botão mantém a largura com o rótulo curto; o cronômetro fica no cartão de carregamento
+      b.textContent = `${rotulo}…`;
+      const atualizar = () => { $("ler-carregando-t").textContent = `${rotulo}… ${Math.round((Date.now() - t0) / 1000)} s (Esc cancela)`; };
       atualizar();
       S.ler.tick = setInterval(atualizar, 1000);
       b.setAttribute("aria-disabled", "true");
@@ -671,10 +676,12 @@
     $("ler-frase").textContent = fraseLer(r, seletor);
     const cab = $("ler-cab");
     limpar(cab);
+    // tempo e tamanho já estão na frase; o ms exato fica no title do selo
+    const selo = badge(r.status);
+    selo.title = `${fmt(r.ms)} ms`;
     cab.append(
-      badge(r.status),
+      selo,
       el("span", { class: "mono quebra", title: r.url_final }, truncarMeio(r.url_final, 70)),
-      el("span", {}, `${fmt(r.ms)} ms`),
       el("span", { class: "tag" }, r.motor || "navegador"),
     );
     for (const x of extra) if (x) cab.append(x);
@@ -725,7 +732,7 @@
     S.ler.bruto = r.conteudo || "";
     S.ler.ext = { markdown: "md", text: "txt", html: "html" }[formato] || "txt";
     $("ler-cab-t").textContent = "Resultado da leitura";
-    resumoLer(r, [el("span", {}, `${fmt(r.tamanho)} caracteres`), r.truncado ? el("span", { class: "tag" }, "truncado") : null], seletor);
+    resumoLer(r, [r.truncado ? el("span", { class: "tag" }, "truncado") : null], seletor);
     const av = [];
     if (r.aviso) av.push(r.aviso);
     if (r.truncado) av.push(`Conteúdo truncado em ${fmt(S.ler.bruto.length)} de ${fmt(r.tamanho)} caracteres. Aumente o máximo para ler mais.`);
@@ -797,10 +804,10 @@
     $("ler-usar").hidden = true;
     const aj = $("ler-ajuste");
     aj.hidden = false;
-    aj.textContent = "100%";
+    aj.textContent = "Tamanho real";
     aj.onclick = () => {
       const cheia = caixaImg.classList.toggle("cheia");
-      aj.textContent = cheia ? "Ajustar à largura" : "100%";
+      aj.textContent = cheia ? "Ajustar à largura" : "Tamanho real";
     };
     $("aba-bruto").hidden = true;
     $("aba-cab").hidden = true;
@@ -1073,7 +1080,7 @@
     const raiz = $("jobs-lista");
     limpar(raiz);
     if (!c.lista.length) return;
-    const t = el("table", {}, el("caption", {}, `${c.lista.length} job(s) desta execução`));
+    const t = el("table", {}, el("caption", {}, `${plural(c.lista.length, "job", "jobs")} desta execução`));
     t.append(el("thead", {}, el("tr", {}, ...["Job", "Estado", "URL", "Páginas", "Itens", "Ações"].map((h) => el("th", { scope: "col" }, h)))));
     const tb = el("tbody");
     for (const j of c.lista) {
@@ -1126,6 +1133,10 @@
     const estado = c.fase || (j && j.status) || "";
     const vazio = !j && !c.fase;
     $("job-vazio").hidden = !vazio;
+    // vazio com jobs na lista: o texto aponta para a lista em vez de dizer que nada rodou
+    const temLista = !!(c.lista && c.lista.length);
+    $("job-vazio-novo").hidden = temLista;
+    $("job-vazio-lista").hidden = !temLista;
     $("job-corpo").hidden = vazio;
     // trava a configuração enquanto o job está vivo
     const trava = !!(c.fase || (j && VIVOS.includes(j.status)));
@@ -1345,7 +1356,7 @@
       if (p.id !== "you") { host.hidden = true; return; }
       const porVariavel = p.origem === "variavel";
       host.append(caixa(
-        "aviso", "Pesquisa grátis pela You.com",
+        "info", "Pesquisa grátis pela You.com",
         (porVariavel ? `${p.variavel_provedor}=you: ` : "Sem chave da Brave: ") +
           "as URLs vêm do MCP gratuito da You.com, sem cadastro. A cota grátis é pequena e sem garantia; se ela recusar por limite (RSP-S004), espere e tente depois.",
         el("p", {}, "Para mais volume, encerre o painel (Ctrl-C) e abra de novo com a Brave:"),
@@ -1380,7 +1391,7 @@
     limpar(lista);
     const lidas = Object.values(S.pesq.leituras).filter((x) => x.ok).length;
     $("pq-frase").textContent = r.resultados.length
-      ? `${r.resultados.length} página(s) para “${r.consulta}” (${r.provedor}, ${r.chamadas_api} consulta(s) da API). ${lidas} lida(s).`
+      ? `${plural(r.resultados.length, "página", "páginas")} para “${r.consulta}” (${r.provedor}, ${plural(r.chamadas_api, "consulta", "consultas")} da API). ${plural(lidas, "lida", "lidas")}.`
       : `Nenhum resultado para “${r.consulta}”.`;
     for (const b of ["pq-ler", "pq-md", "pq-jsonl"]) $(b).disabled = !r.resultados.length;
     for (const x of r.resultados) {
@@ -1391,7 +1402,7 @@
       marca.addEventListener("change", () => { x.marcado = marca.checked; });
       const u = httpOuNada(x.url);
       const titulo = u ? el("a", { href: u.href, target: "_blank", rel: "noopener noreferrer" }, x.titulo) : el("span", {}, x.titulo);
-      const abrir = el("button", { type: "button", class: "secundario mini" }, "Abrir em Ler página");
+      const abrir = el("button", { type: "button", class: "link mini" }, "Abrir em Ler página");
       abrir.addEventListener("click", () => {
         F.url.value = x.url;
         F.seletor.value = "";
@@ -1503,7 +1514,7 @@
       $("pq-enviar").removeAttribute("aria-disabled");
     }
     const ok = alvos.filter((x) => (S.pesq.leituras[x.posicao] || {}).ok).length;
-    $("pq-prog").textContent = `${ok} de ${feitas} página(s) lidas${S.pesq.parar ? " (parado)" : ""}.`
+    $("pq-prog").textContent = `${ok} de ${plural(feitas, "página lida", "páginas lidas")}${S.pesq.parar ? " (parado)" : ""}.`
       + (interrompida ? ` Interrompido: ${interrompida}.` : "");
     if (interrompida) toast("Leitura interrompida: " + interrompida, "erro");
     anunciar($("pq-prog").textContent);
@@ -1584,7 +1595,7 @@
     if (!lista.length) {
       raiz.append(el("div", { class: "vazio" }, el("p", {}, "Nada aqui ainda. As leituras e crawls desta execução aparecem aqui.")));
     } else {
-      const t = el("table", {}, el("caption", {}, `${lista.length} entrada(s), mais recente primeiro`));
+      const t = el("table", {}, el("caption", {}, `${plural(lista.length, "entrada", "entradas")}, mais recente primeiro`));
       t.append(el("thead", {}, el("tr", {}, ...["Tipo", "Alvo", "Resultado", "Tempo", "Quando", ""].map((h) => el("th", { scope: "col" }, h)))));
       const tb = el("tbody");
       for (const e of lista) {

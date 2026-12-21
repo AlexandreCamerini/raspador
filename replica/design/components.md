@@ -4,7 +4,9 @@ Data: 2026-11-26. Entrada: `replica/recon.md`, `replica/architecture.md`, `token
 
 ## Adaptação do replica-design
 
-O raspador não tem interface gráfica. O "design system" dele é o que aparece no terminal e nas exceções:
+Este documento cobre a CLI e a API Python. Desde o painel v2 (2026-12-06) existe também a interface web de `raspador ui`: os tokens dela (cor, espaçamento, tipo, raio, alvo) ficam no `:root` de `src/raspador/webui_static/app.css`, que é a fonte única.
+
+O "design system" da CLI é o que aparece no terminal e nas exceções:
 
 - **Componentes** = primitivos de saída: ajuda, erro, aviso, resultado, progresso, resumo, log, JSON, códigos de saída e exceção Python.
 - **Tokens** = papéis de terminal em `tokens.json`.

@@ -99,8 +99,47 @@ def _descrever(e: BaseException, canal: Canal) -> Falha | None:
         msg = f"o navegador não carregou a página ({type(e).__name__})."
         return Falha("RSP-B002", msg, _TIMEOUT[canal], "rede", detail=repr(e))
     if isinstance(e, CurlError | RequestException | OSError):
-        msg = f"falha de rede ({type(e).__name__})."
+        msg = _frase_rede(e) or f"falha de rede ({type(e).__name__})."
         return Falha("RSP-N001", msg, "confira o endereço, a conexão e o proxy.", "rede", detail=repr(e))
+    return None
+
+
+# códigos do libcurl (curl_cffi): resolver nome, conectar, timeout, TLS
+_CURL_FRASE = {6: "dns", 7: "recusou", 28: "demorou", 35: "tls", 60: "tls"}
+_FRASES = {
+    "dns": "não encontrei o endereço do site (DNS); confira se o nome está certo.",
+    "recusou": "a conexão foi recusada (pelo site ou pelo proxy).",
+    "caiu": "a conexão caiu no meio da resposta.",
+    "demorou": "o site demorou demais para responder.",
+    "tls": "a conexão segura (TLS) falhou.",
+}
+
+
+def _frase_rede(e: BaseException) -> str | None:
+    """Frase humana para a falha de rede, olhando a exceção e a cadeia de causas; None se não houver."""
+    import socket
+    import ssl
+
+    vistos: set[int] = set()
+    atual: BaseException | None = e
+    while atual is not None and id(atual) not in vistos:
+        vistos.add(id(atual))
+        chave = None
+        if isinstance(atual, CurlError):
+            chave = _CURL_FRASE.get(getattr(atual, "code", None) or 0)
+        elif isinstance(atual, socket.gaierror):
+            chave = "dns"
+        elif isinstance(atual, ssl.SSLError):
+            chave = "tls"
+        elif isinstance(atual, ConnectionRefusedError):
+            chave = "recusou"
+        elif isinstance(atual, ConnectionResetError | ConnectionAbortedError):
+            chave = "caiu"
+        elif isinstance(atual, TimeoutError):
+            chave = "demorou"
+        if chave:
+            return _FRASES[chave]
+        atual = atual.__cause__ or atual.__context__
     return None
 
 
