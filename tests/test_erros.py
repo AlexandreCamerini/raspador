@@ -170,3 +170,41 @@ def test_mcp_converte_erro_conhecido_em_tool_error():
     with pytest.raises(ToolError) as e:
         asyncio.run(_guarded(negado))
     assert str(e.value).startswith("RSP-R001: ") and "u:p@" not in str(e.value)
+
+
+# --- RSP-N001: frase humana em vez do nome da exceção -------------------------------------------------------------
+
+def _encadeada(externa: BaseException, causa: BaseException) -> BaseException:
+    externa.__cause__ = causa
+    return externa
+
+
+FRASES_REDE = [
+    (__import__("socket").gaierror(8, "nodename nor servname provided"), "não encontrei o endereço do site"),
+    (ConnectionRefusedError(61, "refused"), "a conexão foi recusada"),
+    (ConnectionResetError(54, "reset"), "a conexão caiu no meio da resposta"),
+    (TimeoutError("timed out"), "o site demorou demais para responder"),
+    (__import__("ssl").SSLError(1, "bad cert"), "a conexão segura (TLS) falhou"),
+    (_encadeada(OSError("x"), __import__("socket").gaierror(8, "x")), "não encontrei o endereço do site"),
+    (CurlError("Failed to resolve host", code=6), "não encontrei o endereço do site"),
+    (CurlError("Failed to connect", code=7), "a conexão foi recusada"),
+    (CurlError("Operation timed out", code=28), "o site demorou demais para responder"),
+    (CurlError("SSL connect error", code=35), "a conexão segura (TLS) falhou"),
+]
+
+
+def _id(x):
+    return type(x).__name__ if isinstance(x, BaseException) else ""
+
+
+@pytest.mark.parametrize(("exc", "frase"), FRASES_REDE, ids=_id)
+def test_rede_tem_frase_humana(exc, frase):
+    f = erros.descrever(exc, "ui")
+    assert f is not None and f.code == "RSP-N001"
+    assert frase in f.message
+    assert type(exc).__name__ not in f.message  # nome de exceção Python fica só no detalhe
+
+
+def test_rede_desconhecida_mantem_tipo_no_texto():
+    f = erros.descrever(OSError("x"), "ui")
+    assert f is not None and f.message == "falha de rede (OSError)."
