@@ -165,7 +165,8 @@
   const ROTAS = {
     "/api/info": [],
     "/api/pesquisa": ["consulta", "limite", "pais", "idioma", "recencia", "max_por_dominio"],
-    "/api/ler": ["url", "css_selector", "formato", "max_chars", "timeout", "js", "terceiros", "pierce_shadow", "wait_selector", "network_idle", "disable_resources"],
+    "/api/acervo/salvar": ["pesquisa_id"],
+    "/api/ler": ["url", "css_selector", "formato", "max_chars", "timeout", "js", "terceiros", "pesquisa_id", "pierce_shadow", "wait_selector", "network_idle", "disable_resources"],
     "/api/enviar": ["url", "metodo", "tipo_corpo", "corpo", "css_selector", "formato", "max_chars", "timeout"],
     "/api/captura": ["url", "alvo", "css_selector", "wait_selector", "network_idle", "timeout"],
     "/api/politica": ["download_delay", "concurrent_requests_per_domain", "crawl_strategy", "max_retry_after", "robots_txt_obey", "policy_override"],
@@ -1335,7 +1336,7 @@
     consulta: $("pq-consulta"), limite: $("pq-limite"), dominio: $("pq-dominio"), pais: $("pq-pais"), idioma: $("pq-idioma"),
     recencia: $("pq-recencia"), motor: $("pq-motor"),
   };
-  S.pesq = { ocupado: false, lendo: false, parar: false, dados: null, leituras: {}, quando: "" };
+  S.pesq = { ocupado: false, lendo: false, salvando: false, parar: false, dados: null, leituras: {}, quando: "" };
   function avisoChave() {
     const host = $("pq-sem-chave");
     limpar(host);
@@ -1393,6 +1394,13 @@
       ? `${r.resultados.length} página(s) para “${r.consulta}” (${r.provedor}, ${r.chamadas_api} consulta(s) da API). ${lidas} lida(s).`
       : `Nenhum resultado para “${r.consulta}”.`;
     for (const b of ["pq-ler", "pq-md", "pq-jsonl"]) $(b).disabled = !r.resultados.length;
+    // motivo visível e ligado ao botão: title some no toque e no leitor de tela, e botão desabilitado não tem foco
+    const acv = S.info && S.info.acervo;
+    const disponivel = !!(acv && acv.disponivel);
+    $("pq-acervo").disabled = !r.resultados.length || !disponivel || !r.pesquisa_id || !!S.pesq.salvando;
+    $("pq-acervo-motivo").textContent = disponivel
+      ? "Salvar no acervo grava em " + acv.caminho + "."
+      : "Salvar no acervo indisponível: " + ((acv && acv.motivo) || "acervo não configurado.");
     for (const x of r.resultados) {
       const l = S.pesq.leituras[x.posicao];
       const marca = el("input", { type: "checkbox" });
@@ -1458,6 +1466,7 @@
     S.pesq.dados = r;
     S.pesq.leituras = {};
     S.pesq.quando = new Date().toISOString();
+    limpar($("pq-acervo-msg"));
     $("pq-todas").checked = true;
     $("pq-prog").textContent = "";
     desenharPesquisa();
@@ -1491,7 +1500,7 @@
       $("pq-prog").textContent = `Lendo ${feitas + 1} de ${alvos.length}: ${hostDe(x.url)}…`;
       anunciar(`Lendo ${feitas + 1} de ${alvos.length}`);
       // terceiros: a URL veio do índice de busca, então a guarda de endereço interno vale mesmo com --allow-private
-      const r = await api("/api/ler", { url: x.url, formato: "markdown", max_chars: 20000, timeout: 30, js, terceiros: true });
+      const r = await api("/api/ler", { url: x.url, formato: "markdown", max_chars: 20000, timeout: 30, js, terceiros: true, pesquisa_id: S.pesq.dados.pesquisa_id });
       const codigo = r.erro && r.erro.code;
       if (codigo === "RSP-I001") {  // navegador ocupado em outra leitura: para sem marcar esta nem as próximas
         interrompida = "o navegador está ocupado com outra leitura; tente de novo em instantes";
@@ -1551,6 +1560,32 @@
   $("pq-md").addEventListener("click", () => {
     if (!S.pesq.dados) return;
     baixar(new Blob([pesqMarkdown()], { type: "text/markdown;charset=utf-8" }), `pesquisa-${carimbo()}.md`);
+  });
+  // o servidor grava o que ele mesmo buscou e leu nesta execução; a página só diz qual pesquisa
+  $("pq-acervo").addEventListener("click", async () => {
+    const r = S.pesq.dados;
+    if (!r || !r.pesquisa_id || S.pesq.lendo || S.pesq.salvando || $("pq-acervo").disabled) return;
+    const b = $("pq-acervo");
+    S.pesq.salvando = true;  // desenharPesquisa não reabilita o botão enquanto a gravação espera a trava
+    b.disabled = true;
+    b.setAttribute("aria-busy", "true");
+    let g;
+    try {
+      g = await api("/api/acervo/salvar", { pesquisa_id: r.pesquisa_id });
+    } finally {
+      S.pesq.salvando = false;
+      b.removeAttribute("aria-busy");
+      if (S.pesq.dados) desenharPesquisa();
+    }
+    if (S.pesq.dados !== r) return;  // outra pesquisa já está na tela
+    const alvo = $("pq-acervo-msg");
+    limpar(alvo);
+    if (!g.ok) { alvo.append(caixaErro(g.erro)); return; }
+    const titulo = g.ja_salva ? "Já estava salva" : "Salvo no acervo";
+    const texto = g.ja_salva
+      ? `Nada mudou desde a última gravação desta pesquisa (pesquisa #${g.pesquisa}).`
+      : `${g.novas} página(s) nova(s), ${g.atualizadas} atualizada(s), ${g.lidas} com texto (pesquisa #${g.pesquisa}).`;
+    alvo.append(caixa("ok", titulo, texto, el("p", { class: "dica" }, g.caminho)));
   });
   $("pq-jsonl").addEventListener("click", () => {
     if (!S.pesq.dados) return;

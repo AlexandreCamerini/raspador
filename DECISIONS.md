@@ -908,3 +908,61 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
 - Validado em 19/12/2026 com o Claude Code 2.1.348: uma sessão leva cerca de 15 s e faz 1 busca;
   `apiKeySource` é `none` com a assinatura.
 - Limite conhecido: país, idioma e recência são pedidos ao modelo, não filtros da busca, então não são garantidos.
+
+
+## 2026-12-20: Acervo local em DuckDB
+
+- Pedido: gravar os resultados das pesquisas sem custo e gastando o mínimo de disco local. Elasticsearch foi
+  descartado (imagem de mais de 1 GB, RAM reservada, Elastic Cloud pago a partir de cerca de US$ 99/mês fora do
+  teste). Neon e Turso no plano grátis tirariam o dado da máquina; a escolha foi DuckDB local.
+- `raspador/acervo.py`: um arquivo, tabelas `paginas` (chave = URL), `pesquisas` e `aparicoes`. Upsert com regra
+  explícita: leitura ok troca o texto; leitura que falha atualiza status e erro e mantém o último texto bom e a data
+  dele; resultado só de busca não toca em texto nem status.
+- Disco: o padrão do DuckDB guarda texto longo sem compressão e usa bloco de 256 KB. Medido com 50 páginas de
+  ~21 KB: 2,1 MB no padrão; 1,1 MB num SQLite simples; 225 KB com `storage_compatibility_version=v1.2.0` (zstd em
+  texto longo) e `default_block_size=16384`. Custo: o arquivo só abre em DuckDB 1.2 ou mais novo, e a biblioteca
+  ocupa uns 45 MB no ambiente (extra opcional `[acervo]`, fora da instalação básica). `compactar` reescreve o arquivo
+  com `COPY FROM DATABASE`, porque o DuckDB não devolve ao disco o espaço de linhas atualizadas.
+- Segurança: conexão com `enable_external_access=false` e sem autoload/autoinstall de extensão; valor só por
+  parâmetro; pasta 0700 e arquivo 0600. A exceção é `compactar`, que precisa de `ATTACH`: os dois caminhos são do
+  raspador (literal com aspas simples duplicadas), nenhum vem do conteúdo do acervo.
+- Painel: a rota `/api/acervo/salvar` recebe só `pesquisa_id`. O servidor guarda as pesquisas (20) e as leituras de
+  resultado (500, só as da tela Pesquisar tema, em Markdown e sem seletor) que ele mesmo fez, e grava a partir
+  disso. A página não manda conteúdo, então não dá para injetar texto no acervo, e o corpo cabe no limite de 64 KB
+  da API.
+- Busca: `contains` sobre `strip_accents(lower(...))`, todas as palavras, título que casa primeiro. Sem a extensão
+  FTS do DuckDB, que seria baixada da internet na primeira vez e ocuparia mais disco; para o volume de um acervo
+  pessoal a varredura basta.
+- Concorrência: cada operação abre e fecha a conexão. Revisão adversarial (23 achados) mostrou que isso não
+  bastava: threads do painel compartilham a instância do DuckDB no mesmo processo (CHECKPOINT e upsert davam
+  TransactionException depois do COMMIT), e `compactar` soltava a trava entre a cópia e o `os.replace`, perdendo
+  gravações confirmadas. Agora: `threading.RLock` de módulo para o processo e `flock` em `<acervo>.lock` (exclusivo
+  para gravar e compactar, compartilhado para ler), segurado por `compactar` até a troca; novas tentativas por até
+  5 s; CHECKPOINT depois do COMMIT não derruba a gravação; ROLLBACK não esconde o erro original. Sem fcntl
+  (Windows) fica só a trava do DuckDB.
+- Arquivo de outro uso: marca `acervo_meta` (formato, versão). Sem a marca e com tabelas diferentes, recusa antes de
+  qualquer DDL ou chmod; o esquema novo nasce numa transação. Todo `duckdb.Error` e `OSError` vira `RSP-F005`.
+- Painel: leituras guardadas por (pesquisa, URL) com a hora da leitura, que vira o `lido_em`; o upsert compara
+  `lido_em` e `atualizado_em` para não voltar no tempo. Não guarda RSP-I/RSP-U nem leitura truncada abaixo do teto.
+- Normalização: termo e texto usam a mesma regra do SQL (minúscula e sem acento, sem expandir ligadura); o texto é
+  gravado em NFC, e o trecho mapeia índice por caractere.
+- Recuperação: `raspador acervo importar` grava um JSONL do `tema -o`, para não refazer uma busca paga quando a
+  gravação falha. Valida tudo antes, grava numa transação só e pula (consulta, coletado_em) já gravado.
+- Segunda rodada (verificação independente das correções): a checagem de banco alheio olhava só tabelas em `main`;
+  agora usa `duckdb_tables/views/sequences/functions/schemas` e confere as colunas das quatro tabelas. O upsert
+  comparava status com `atualizado_em`, que a linha só-busca também avança: ganhou `tentado_em` (formato 2,
+  migrado numa transação na primeira gravação). A normalização do Python passou a seguir a do utf8proc (minúscula
+  por caractere, remoção de Mn/Mc/Me, recomposição): zero diferenças contra o DuckDB 1.5 de U+0020 a U+2FFFF.
+- Permissões: arquivo vazio pré-criado não serve (o DuckDB recusa) e o WAL é apagado e recriado pelo DuckDB, então
+  não dá para nascer 0600 sem umask. O umask 077 do processo ficou só no connect que cria o arquivo (uma vez, e no
+  `.compactando`), porque ele vale para todas as threads do painel; o WAL leva chmod logo após o COMMIT. A janela
+  restante só importa em pasta aberta a outros usuários; a padrão é 0700.
+- Terceira rodada: com flock indisponível, `compactar` recusa (gravar segue com a trava do DuckDB, que cobre o
+  COMMIT; o compactar tem uma janela fora dela). `_combinar` segue a mesma regra do upsert (texto da leitura ok mais
+  nova, status da tentativa mais nova). `importar` agrupa pela chave normalizada e exige `coletado_em`. Painel: só
+  guarda falha que com certeza é da página (H, R001, N002, N003); salvar é serializado e idempotente por versão das
+  leituras da pesquisa.
+- Quarta rodada: falha sem código (corpo binário no `tema`, único caso em busca.py) vira só-busca; leitura ok sem
+  texto (página vazia, binário exportado pelo painel) registra a tentativa sem trocar o texto. Antes o upsert apagava
+  o texto bom ou trocava o status. Surrogate isolado vira U+FFFD; data que não é
+  texto é recusada; empate de instante em `_combinar` dá a vitória à linha posterior, como o `>=` do upsert.

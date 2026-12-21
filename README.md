@@ -52,6 +52,7 @@ Sem Python na máquina, há uma imagem com o Chromium já instalado, publicada a
 | `mcp` | SDK do MCP para o `raspador mcp`, com o mesmo pin do Playwright |
 | `shell` | IPython para o `raspador shell` |
 | `uvloop` | loop de eventos mais rápido para `Spider.start(use_uvloop=True)` (winloop no Windows) |
+| `acervo` | DuckDB para o acervo local (`raspador tema --salvar`, `raspador acervo`, botão Salvar no acervo do painel); a biblioteca ocupa uns 45 MB |
 
 Para usar como biblioteca num projeto: `uv add raspador-compliant`. Para trabalhar no código, veja
 [Desenvolvimento](#desenvolvimento).
@@ -91,10 +92,10 @@ não fique no histórico do shell nem no `ps`.
 | 1 | bug do raspador |
 | 2 | uso errado (URL, seletor, proxy inválido) |
 | 3 | política: opção recusada (`RSP-P...`) |
-| 4 | seletor não encontrou nada |
+| 4 | seletor não encontrou nada; em `tema` e `acervo procurar`, nada encontrado |
 | 5 | rede: falha de conexão, robots.txt ilegível (`RSP-R002`), Chromium não abriu, redirect interno, resposta grande demais, HTTP 4xx/5xx que não é bloqueio |
 | 6 | bloqueado: robots.txt nega (`RSP-R001`), 401/403/407/429 |
-| 7 | não foi possível gravar o arquivo de saída |
+| 7 | não foi possível gravar o arquivo de saída; acervo indisponível, em uso ou inválido (`RSP-F005`) |
 
 #### Pesquisar um tema (`raspador tema`)
 
@@ -124,6 +125,7 @@ export RASPADOR_SEARCH_KEY=...   # opcional: chave criada em https://api-dashboa
 raspador tema "energia solar no Brasil" --pais BR --idioma pt-br     # com chave: Brave
 raspador tema "python asyncio" -n 20 -o asyncio.jsonl                # um objeto JSON por resultado
 raspador tema "eleições 2026" --recencia semana --so-busca           # só a lista, sem ler as páginas
+raspador tema "energia solar no Brasil" --salvar                     # também grava no acervo local (DuckDB)
 ```
 
 - A chave da Brave vem só da variável `RASPADOR_SEARCH_KEY`. Não existe opção de linha de comando para ela, para não
@@ -162,6 +164,49 @@ raspador tema "eleições 2026" --recencia semana --so-busca           # só a l
   uma execução anterior.
 - Os termos do provedor valem para o que você guarda: a política de uso da You.com proíbe armazenar ou redistribuir
   em massa o conteúdo das buscas, e na Brave depende do seu plano.
+
+#### Acervo local (`--salvar`, `raspador acervo`)
+
+`--salvar` grava a pesquisa num arquivo DuckDB local, além da saída de sempre. O padrão é
+`~/.raspador/acervo.duckdb`; troque com `--acervo ARQUIVO` ou a variável `RASPADOR_ACERVO`. Precisa do extra
+`[acervo]` (`pip install "raspador-compliant[acervo]"`); sem ele, `--salvar` falha antes da busca (`RSP-F005`) e
+não gasta consulta.
+
+```bash
+raspador tema "energia solar no Brasil" --salvar
+raspador acervo procurar "geração distribuída"      # todas as palavras, sem diferenciar acento nem maiúscula
+raspador acervo procurar "aneel" --json             # uma linha JSON por página
+raspador acervo info                                 # páginas, pesquisas e tamanho no disco
+raspador acervo compactar                            # devolve ao disco o espaço de páginas atualizadas
+raspador acervo importar energia.jsonl               # grava um JSONL do `tema -o` sem refazer a busca
+```
+
+- Uma linha por URL. Ler a mesma página de novo troca o texto; uma leitura que falha depois (bloqueio, erro de
+  rede) atualiza status e erro, mas mantém o último texto bom e a data dele. Uma leitura mais antiga que a guardada
+  (gravada fora de ordem) não substitui a mais nova. Corpo binário (PDF, imagem) não conta como falha, e leitura sem
+  texto (página vazia) registra a tentativa sem trocar o texto guardado. Resultado só de busca (`--so-busca`)
+  entra sem texto e não apaga o que já havia. Cada gravação também registra a pesquisa (consulta, provedor, data) e
+  em que posição cada URL apareceu.
+- Disco: o arquivo é criado no formato v1.2 do DuckDB, que comprime texto longo com zstd, e com bloco de 16 KB.
+  Medido com 50 páginas de uns 21 KB cada: 225 KB, contra 2,1 MB no formato padrão do DuckDB e 1,1 MB num SQLite
+  simples. Atualizar páginas deixa espaço livre que o DuckDB reaproveita mas não devolve; `raspador acervo
+  compactar` reescreve o arquivo e devolve. O arquivo precisa de DuckDB 1.2 ou mais novo para abrir.
+- Segurança: pasta criada 0700; arquivo e trava nascem 0600. O DuckDB recria o WAL a cada gravação e o raspador
+  o ajusta para 0600 logo depois do COMMIT; numa pasta aberta a outros usuários ele fica legível nesse intervalo,
+  então mantenha o acervo numa pasta 0700, como a padrão. A conexão abre sem acesso a arquivo externo nem extensão
+  (o SQL não lê outro arquivo nem baixa nada) e todo valor entra por parâmetro. Um arquivo DuckDB com qualquer
+  objeto que não seja do acervo (tabela, view, macro, sequência ou schema) é recusado antes de qualquer alteração.
+  Acervo de versão anterior é atualizado na primeira gravação, numa transação.
+- Concorrência: `<acervo>.lock` deixa um processo gravar ou compactar por vez, e leituras (`procurar`, `info`) em
+  paralelo entre si. Quem encontra o acervo em uso tenta de novo por até 5 s e então falha com `RSP-F005`. Onde o
+  `flock` não funciona (SMB, NFS sem lockd, Windows) ou o `.lock` não pode ser criado numa leitura, fica só a
+  trava do DuckDB, e `compactar` se recusa a rodar (sem a trava, uma gravação no meio da troca se perderia). Se a gravação do `tema --salvar` falhar depois da busca, a saída JSONL (`-o arquivo.jsonl`) permite gravar
+  depois com `raspador acervo importar`, sem gastar outra consulta: ele valida o arquivo inteiro (cada linha precisa
+  de `coletado_em`, que o JSONL do `tema` sempre traz), grava tudo numa transação e pula pesquisa (consulta e data)
+  que já está no acervo, então rodar de novo não duplica.
+- Datas: o acervo guarda UTC. `procurar --json` sai com `+00:00`; `info` mostra no horário local.
+- O acervo guarda o que você leu, para consulta sua. Republicar o conteúdo depende dos termos de cada site e do
+  provedor de busca (veja o item acima sobre a You.com).
 
 ### Python
 
@@ -414,7 +459,8 @@ cada campo tem uma explicação em linguagem simples, e Ler e Crawl têm exemplo
   página por vez pelo mesmo caminho da tela Ler (com 1 s entre elas), mostrando o status ou o código de quem ficou de
   fora. Essas URLs vêm de terceiros, então passam pela guarda de endereço interno mesmo com `--allow-private`.
   Se o navegador estiver ocupado com outra leitura, a fila para (`RSP-I001`) em vez de marcar o resto como falha.
-  O resultado sai em Markdown ou JSONL. O provedor é o do ambiente de quem iniciou o painel: com
+  O resultado sai em Markdown ou JSONL, ou vai para o acervo local com **Salvar no acervo** (veja `--acervo`
+  abaixo). O provedor é o do ambiente de quem iniciou o painel: com
   `RASPADOR_SEARCH_KEY`, a Brave; sem ela, o Claude Code se instalado, senão a You.com grátis, e a tela avisa de
   qual está em uso.
 - **Crawl:** um spider genérico com checkpoint. Você dá a URL inicial, o seletor dos links a seguir, o seletor dos
@@ -436,6 +482,14 @@ da página:
 - `--allow-write`: mostra o envio de POST e PUT (por padrão só GET; sem a flag a API responde `RSP-I003`);
 - `--crawl-dir DIR`: guarda checkpoints e itens em `DIR` (0700), para retomar um crawl depois de reiniciar o
   painel. Sem ela, ficam num diretório temporário desta execução.
+- `--acervo ARQUIVO` (ou `RASPADOR_ACERVO`): onde o botão **Salvar no acervo** da tela Pesquisar tema grava (padrão
+  `~/.raspador/acervo.duckdb`). O painel grava o que ele mesmo buscou e leu nesta execução; a página só diz qual
+  pesquisa salvar, não manda conteúdo. Guarda as 20 pesquisas e as 500 leituras mais recentes (até 20 milhões de
+  caracteres somados, 20 mil por leitura), cada leitura ligada à pesquisa em que foi feita e com a hora em que
+  aconteceu. Só entra como falha o que com certeza é da página (status HTTP, robots que nega, redirect para
+  endereço interno, resposta grande demais); falha de rede, robots inalcançável, erro do navegador e corpo binário
+  não mudam o que o acervo diz da página. Salvar de novo sem leitura nova responde "já estava salva"; depois de ler
+  mais páginas, grava outra versão da pesquisa.
 - `--proxy URL` (ou a variável `RASPADOR_PROXY`): leitura, screenshot e crawl saem por este proxy, fixo durante a
   execução (`http://`, `https://`, `socks5://` ou `socks5h://`, com host e porta). O site vê o IP do proxy em vez
   do seu, mas continua vendo o User-Agent `raspador/<versão>`, e robots.txt e bloqueios valem igual. A página não
@@ -480,7 +534,7 @@ recusado. Cookies e os demais headers seguem; o robots.txt continua valendo.
 | RSP-N001 / N002 / N003 | falha de rede, redirect para endereço interno, resposta maior que o limite (20 MiB) |
 | RSP-B001 / B002 | o Chromium não abriu, ou a página não carregou |
 | RSP-B003 | navegador numa configuração em que a guarda de rede não vale: `cdp_url` fora do loopback, ou proxy `socks4`/`socks4a` |
-| RSP-F001 … F004 | crawldir inseguro ou em uso, falha ao gravar, arquivo de estado do navegador ausente |
+| RSP-F001 … F005 | crawldir inseguro ou em uso, falha ao gravar, arquivo de estado do navegador ausente, acervo indisponível (DuckDB ausente, arquivo em uso ou inválido) |
 | RSP-M001 … M009 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot ou do extract sem elemento, screenshot acima de 2 MB, corpo binário (PDF, imagem) pedido como texto |
 | RSP-M011 | MCP `browser_actions`: digitar em campo de senha, código ou cartão é recusado; preencha você |
 | RSP-M012 | MCP: estado salvo inexistente, já existente sem `overwrite`, link simbólico, permissão aberta ou formato inválido |

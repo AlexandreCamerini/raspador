@@ -34,6 +34,7 @@ import logging
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -58,6 +59,14 @@ TIMEOUT_S = (1, 120)
 MAX_OVERRIDE_CHARS = 500
 MAX_CORPO = 60_000  # corpo de POST/PUT: cabe no MAX_BODY com o resto do JSON
 MAX_HISTORICO = 200
+MAX_PESQUISAS_GUARDADAS = 20  # pesquisas que o botão Salvar no acervo ainda alcança
+MAX_LEITURAS_GUARDADAS = 500  # leituras de resultado guardadas para o acervo
+MAX_CHARS_GUARDADOS = 20_000_000  # teto do texto somado das leituras guardadas (as mais antigas saem antes)
+# falhas que com certeza dizem algo da página: status HTTP do servidor, robots que nega, redirect para endereço
+# interno, resposta grande demais. Rede (N001), robots inalcançável (R002) e erro do navegador (B002) podem ser do
+# lado de quem lê (proxy caído, sem internet, Chromium que caiu) e ficam de fora.
+_ERROS_DA_PAGINA = ("RSP-H", "RSP-R001", "RSP-N002", "RSP-N003")
+TEXTO_ACERVO = 20_000  # caracteres por leitura guardada: o mesmo teto da leitura da tela Pesquisar tema
 FORMATOS = ("markdown", "html", "text")
 ALVOS_CAPTURA = ("janela", "pagina", "elemento")
 TIPOS_CORPO = ("json", "form", "texto")
@@ -180,6 +189,27 @@ def _falha(status: int, mensagem: str) -> Resposta:
     return _json(status, {"ok": False, "erro": {"code": None, "message": mensagem, "hint": None}})
 
 
+def _agora_iso() -> str:
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _info_acervo(arquivo: str | Path | None) -> dict[str, Any]:
+    """Onde o botão Salvar grava e se o DuckDB está instalado. Não abre o arquivo."""
+    from raspador import acervo
+
+    try:
+        caminho = str(acervo.caminho(arquivo))
+    except acervo.ErroAcervo as e:
+        return {"disponivel": False, "caminho": None, "motivo": e.mensagem}
+    try:
+        acervo._duckdb()
+    except acervo.ErroAcervo as e:
+        return {"disponivel": False, "caminho": caminho, "motivo": f"{e.mensagem} {e.dica or ''}".strip()}
+    return {"disponivel": True, "caminho": caminho, "motivo": None}
+
+
 def _erro_rsp(code: str | None, mensagem: str, hint: str | None = None, **extra: Any) -> dict[str, Any]:
     return {"ok": False, "erro": {"code": code, "message": mensagem, "hint": hint, **extra}}
 
@@ -285,6 +315,7 @@ class Painel:
         allow_write: bool = False,
         crawl_dir: str | Path | None = None,
         proxy: str | None = None,
+        acervo: str | Path | None = None,
     ) -> None:
         self.port = port
         self.token = token or secrets.token_urlsafe(32)
@@ -305,6 +336,16 @@ class Painel:
             self._hosts |= {"127.0.0.1", "localhost"}
         self._origins = {f"http://{h}" for h in self._hosts}
         self._navegador = threading.Lock()  # Playwright síncrono: um navegador por vez
+        # acervo: o painel grava o que ELE buscou e leu (guardado aqui), nunca conteúdo mandado pela página
+        self._acervo_arq = acervo
+        self._pesquisas: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        self._lidas: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()  # (pesquisa_id, url)
+        self._chars_lidas = 0
+        self._versao_lidas: dict[int, int] = {}  # pesquisa_id -> quantas leituras guardadas mudaram
+        self._salvas: dict[int, tuple[int, dict[str, Any]]] = {}  # pesquisa_id -> (versão salva, resposta)
+        self._salvar_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
+        self._ids_pesquisa = itertools.count(1)
 
     # --- portões ---------------------------------------------------------------------------------------------
 
@@ -321,6 +362,7 @@ class Painel:
             "/api/info": self._info,
             "/api/ler": self._ler,
             "/api/pesquisa": self._pesquisa,
+            "/api/acervo/salvar": self._acervo_salvar,
             "/api/enviar": self._enviar,
             "/api/captura": self._captura,
             "/api/politica": self._politica,
@@ -393,6 +435,7 @@ class Painel:
             "formatos": list(FORMATOS),
             # nunca a chave: só qual provedor vale no ambiente de quem iniciou o painel
             "pesquisa": _info_pesquisa(self.proxy),
+            "acervo": _info_acervo(self._acervo_arq),
         }
 
     # --- histórico ---------------------------------------------------------------------------------------------
@@ -439,6 +482,7 @@ class Painel:
             "max_chars",
             "timeout",
             "terceiros",
+            "pesquisa_id",
             *navegador,
         }
         if desconhecidos:
@@ -447,6 +491,10 @@ class Painel:
         js = _campo(dados, "js", bool, False)
         # URL vinda de terceiros (resultado de pesquisa): a guarda de endereço interno vale mesmo com --allow-private
         terceiros = _campo(dados, "terceiros", bool, False)
+        # leitura de um resultado de pesquisa: fica guardada para o botão Salvar no acervo daquela pesquisa
+        pid = _campo(dados, "pesquisa_id", (int, type(None)), None)
+        if pid is not None and not terceiros:
+            raise EntradaInvalida("pesquisa_id só vale com terceiros=true (resultado de pesquisa)")
         opcoes: dict[str, Any] = {}
         for nome in ("pierce_shadow", "network_idle", "disable_resources"):
             if _campo(dados, nome, bool, False):
@@ -462,6 +510,8 @@ class Painel:
         inicio = time.monotonic()
         r = self._buscar(url, selector, formato, max_chars, timeout, js, opcoes, None, so_publico=terceiros)
         self._registrar("ler", url, params, r, r.get("ms") or round((time.monotonic() - inicio) * 1000))
+        if pid is not None and formato == "markdown" and not selector:
+            self._guardar_leitura(pid, url, max_chars, r)
         return r
 
     def _pesquisa(self, dados: dict[str, Any]) -> dict[str, Any]:
@@ -504,16 +554,121 @@ class Painel:
             self._registrar("pesquisa", "", params, descrito, ms)
             return descrito
         ms = round((time.monotonic() - inicio) * 1000)
+        resultados = [dataclasses.asdict(x) for x in pesquisa.resultados]
+        with self._cache_lock:
+            pid = next(self._ids_pesquisa)
+            self._pesquisas[pid] = {
+                "consulta": pesquisa.consulta,
+                "provedor": pesquisa.provedor,
+                "resultados": resultados,
+                "quando": _agora_iso(),
+            }
+            while len(self._pesquisas) > MAX_PESQUISAS_GUARDADAS:
+                self._pesquisas.popitem(last=False)
         r = {
             "ok": True,
+            "pesquisa_id": pid,
             "consulta": pesquisa.consulta,
             "provedor": pesquisa.provedor,
             "chamadas_api": pesquisa.chamadas_api,
             "ms": ms,
-            "resultados": [dataclasses.asdict(x) for x in pesquisa.resultados],
+            "resultados": resultados,
         }
         self._registrar("pesquisa", "", params, r, ms)
         return r
+
+    # --- acervo ------------------------------------------------------------------------------------------------
+
+    def _guardar_leitura(self, pid: int, url: str, max_chars: int, r: dict[str, Any]) -> None:
+        """Guarda a leitura de um resultado para o acervo, ligada à pesquisa e com a hora em que aconteceu.
+
+        Falha só entra quando diz algo da página (HTTP, rede, robots, página que não carregou); recusa do painel
+        (navegador ocupado), Chromium que não abriu, erro de uso ou de política ficam de fora. Leitura cortada abaixo
+        do teto da pesquisa também fica de fora, para não trocar um texto bom do acervo por um pedaço."""
+        with self._cache_lock:
+            if pid not in self._pesquisas:
+                return
+        erro = r.get("erro") if isinstance(r.get("erro"), dict) else None
+        code = str((erro or {}).get("code") or "")
+        if r.get("ok") and r.get("aviso"):
+            return  # corpo binário (PDF, imagem): nem texto nem falha da página
+        ok = bool(r.get("ok"))
+        if not ok and not code.startswith(_ERROS_DA_PAGINA):
+            return
+        conteudo = str(r.get("conteudo") or "") if ok else ""
+        truncado = bool(r.get("truncado")) if ok else False
+        if ok and truncado and max_chars < TEXTO_ACERVO:
+            return
+        if len(conteudo) > TEXTO_ACERVO:
+            conteudo, truncado = conteudo[:TEXTO_ACERVO], True
+        leitura = {
+            "ok": ok,
+            "status": r.get("status"),
+            "url_final": r.get("url_final"),
+            "conteudo": conteudo,
+            "truncado": truncado,
+            "lido_em": _agora_iso(),
+            "erro": None if ok else erro,
+        }
+        chave = (pid, url)
+        with self._cache_lock:
+            velha = self._lidas.pop(chave, None)
+            if velha is not None:
+                self._chars_lidas -= len(velha["conteudo"])
+            self._lidas[chave] = leitura
+            self._chars_lidas += len(conteudo)
+            self._versao_lidas[pid] = self._versao_lidas.get(pid, 0) + 1
+            while len(self._lidas) > MAX_LEITURAS_GUARDADAS or self._chars_lidas > MAX_CHARS_GUARDADOS:
+                _, saiu = self._lidas.popitem(last=False)
+                self._chars_lidas -= len(saiu["conteudo"])
+
+    def _acervo_salvar(self, dados: dict[str, Any]) -> dict[str, Any]:
+        desconhecidos = set(dados) - {"pesquisa_id"}
+        if desconhecidos:
+            raise EntradaInvalida(f"campos desconhecidos: {', '.join(sorted(desconhecidos))}")
+        pid = _campo(dados, "pesquisa_id", int, 0)
+        # um salvar por vez: dois cliques (ou duas abas) não gravam a mesma pesquisa duas vezes
+        with self._salvar_lock:
+            with self._cache_lock:
+                pesquisa = self._pesquisas.get(pid)
+                if pesquisa is None:
+                    raise EntradaInvalida("pesquisa não encontrada nesta execução do painel; pesquise de novo.")
+                if not pesquisa["resultados"]:
+                    raise EntradaInvalida("a pesquisa não trouxe resultados; não há o que salvar.")
+                versao = self._versao_lidas.get(pid, 0)
+                salva = self._salvas.get(pid)
+                if salva is not None and salva[0] == versao:
+                    return {**salva[1], "ja_salva": True}
+                linhas = []
+                for x in pesquisa["resultados"]:
+                    linha = {"consulta": pesquisa["consulta"], **x}
+                    leitura = self._lidas.get((pid, x["url"]))
+                    if leitura is not None:
+                        linha.update(leitura)
+                    linhas.append(linha)
+            from raspador import acervo
+
+            try:
+                g = acervo.gravar(
+                    pesquisa["consulta"], pesquisa["provedor"], linhas, pesquisa["quando"], self._acervo_arq
+                )
+            except acervo.ErroAcervo as e:
+                return _erro_rsp(e.code, e.mensagem, e.dica)
+            resposta = {
+                "ok": True,
+                "caminho": str(g.caminho),
+                "pesquisa": g.pesquisa_id,
+                "resultados": g.resultados,
+                "lidas": g.lidas,
+                "novas": g.novas,
+                "atualizadas": g.atualizadas,
+                "ja_salva": False,
+            }
+            with self._cache_lock:
+                self._salvas[pid] = (versao, resposta)
+                while len(self._salvas) > MAX_PESQUISAS_GUARDADAS:
+                    self._salvas.pop(next(iter(self._salvas)))
+            return resposta
 
     def _enviar(self, dados: dict[str, Any]) -> dict[str, Any]:
         if not self.allow_write:
@@ -905,6 +1060,7 @@ def make_server(
     allow_write: bool = False,
     crawl_dir: str | Path | None = None,
     proxy: str | None = None,
+    acervo: str | Path | None = None,
 ) -> _Servidor:
     """Servidor no loopback. Porta 0 escolhe uma livre; o painel é montado com a porta real."""
     srv = _Servidor(("127.0.0.1", port), _Handler)
@@ -915,6 +1071,7 @@ def make_server(
         allow_write=allow_write,
         crawl_dir=crawl_dir,
         proxy=proxy,
+        acervo=acervo,
     )
     return srv
 

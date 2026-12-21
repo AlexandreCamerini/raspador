@@ -25,6 +25,9 @@ mcp = ["mcp>=2.3,<3", "playwright>=1.64,<1.65"]
 uvloop = ["uvloop>=0.21; sys_platform != 'win32'", "winloop>=0.1; sys_platform == 'win32'"]
 # `raspador shell` (IPython com os atalhos do raspador)
 shell = ["ipython>=8.18"]
+# Acervo local (`raspador tema --salvar`, `raspador acervo`, botão Salvar no acervo do painel). Formato de arquivo
+# v1.2 com bloco de 16 KB: precisa de DuckDB 1.2 ou mais novo para abrir.
+acervo = ["duckdb>=1.4,<2"]
 
 [project.urls]
 Homepage = "https://semente.dev"
@@ -36,7 +39,7 @@ Security = "https://github.com/AlexandreCamerini/raspador/blob/main/SECURITY.md"
 raspador = "raspador.cli:main"
 
 [dependency-groups]
-dev = ["mcp>=2.3,<3", "playwright>=1.64,<1.65", "pytest>=8.4", "pytest-cov>=6.0", "pytest-asyncio>=1.2", "pytest-httpserver>=1.1", "ruff>=0.14", "pyright>=1.1.405"]
+dev = ["duckdb>=1.4,<2", "mcp>=2.3,<3", "playwright>=1.64,<1.65", "pytest>=8.4", "pytest-cov>=6.0", "pytest-asyncio>=1.2", "pytest-httpserver>=1.1", "ruff>=0.14", "pyright>=1.1.405"]
 
 [build-system]
 requires = ["hatchling==1.33.0"]

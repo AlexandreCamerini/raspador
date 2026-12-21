@@ -1601,3 +1601,26 @@ def test_claude_automatico_com_proxy_socks_fica_na_you(claude):
     claude()
     assert busca.escolher_provedor(proxy="socks5h://p:1080") == "you"
     assert busca.escolher_provedor(proxy="http://p:3128") == "claude"
+
+
+def test_cli_salvar_grava_no_acervo(api, tmp_path):
+    pytest.importorskip("duckdb")
+    from raspador import acervo
+
+    _site_cli(api)
+    arq = tmp_path / "a.duckdb"
+    r = CliRunner().invoke(main, ["tema", "energia solar", "--salvar", "--acervo", str(arq)])
+    assert r.exit_code == _ui.EXIT_OK, r.output
+    assert "2 páginas novas, 0 atualizadas (pesquisa #1)" in r.stderr
+    achados = acervo.procurar("energia", arq)
+    assert [a.url for a in achados] == ["https://a.com/p"]
+    r = CliRunner().invoke(main, ["tema", "energia solar", "--salvar", "--acervo", str(arq)])
+    assert "0 páginas novas, 2 atualizadas (pesquisa #2)" in r.stderr
+
+
+def test_cli_salvar_sem_duckdb_falha_antes_da_busca(api, tmp_path, monkeypatch):
+    fake = _site_cli(api)
+    monkeypatch.setitem(sys.modules, "duckdb", None)
+    r = CliRunner().invoke(main, ["tema", "energia", "--salvar", "--acervo", str(tmp_path / "a.duckdb")])
+    assert r.exit_code == _ui.EXIT_FILE and "RSP-F005" in r.stderr and "[acervo]" in r.stderr
+    assert fake.chamadas == []  # não gastou consulta
