@@ -174,6 +174,7 @@ def test_mcp_converte_erro_conhecido_em_tool_error():
 
 # --- RSP-N001: frase humana em vez do nome da exceção -------------------------------------------------------------
 
+
 def _encadeada(externa: BaseException, causa: BaseException) -> BaseException:
     externa.__cause__ = causa
     return externa
