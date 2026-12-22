@@ -259,10 +259,12 @@ def build_server(contact: str | None = None, allow_private: bool = False, allow_
         search_lang: Annotated[str | None, Field(description="ex.: pt-br, en")] = None,
         freshness: busca.Recencia | None = None,
     ) -> str:
-        """Pesquisa um tema na web por uma API de busca (Brave Search com a chave do usuário, ou o MCP gratuito da
-        You.com) e devolve título, URL e resumo de cada resultado. Não lê as páginas: para ler, chame make_request
-        (ou browser_fetch) em cada URL que interessar. Cada chamada gasta uma consulta da cota do usuário (a grátis
-        da You.com é pequena e esgota rápido); não repita a mesma busca nem busque em laço."""
+        """Pesquisa um tema na web por um provedor de busca (Brave Search com a chave do usuário, o Claude Code logado
+        na máquina ou o MCP gratuito da You.com) e devolve título, URL e resumo de cada resultado. Se você já tem uma
+        ferramenta de busca própria, prefira-a e use só make_request para ler. Não lê as páginas: para ler, chame
+        make_request (ou browser_fetch) em cada URL que interessar. Cada chamada gasta uma consulta da cota do usuário
+        (a grátis da You.com é pequena e esgota rápido; a do Claude Code conta no limite do plano); não repita a mesma
+        busca nem busque em laço."""
 
         async def validar() -> None:
             busca.checar_consulta(query)
@@ -285,7 +287,7 @@ def build_server(contact: str | None = None, allow_private: bool = False, allow_
                 idioma=search_lang,
                 recencia=freshness,
                 contact=contact,
-                max_chamadas=1,  # count <= 20 cabe numa página: uma ferramenta, no máximo uma consulta cobrada
+                max_chamadas=1,  # count <= 20 cabe numa página: uma consulta cobrada (no claude, uma sessão)
             )
 
         buscas["feitas"] += 1

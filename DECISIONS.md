@@ -869,3 +869,100 @@ de regex. Paridade 97.7 → 99.0, só com entregas.
   cache). Sem essa regra, o agente poderia contornar a política do raspador usando uma ferramenta que não é dele.
 - Limite: só vale com agente. A CLI e o painel continuam dependendo de uma API de busca (Brave, You.com, ou Exa e
   Tavily, que são grátis com cadastro, num próximo passo).
+
+## 2026-12-19: Terceiro provedor de busca: Claude Code em modo headless
+
+- Contexto: a CLI e o painel rodam sem agente, então não aproveitam o `WebSearch` do Claude Code. As APIs de busca
+  restantes pedem cartão (Brave) ou têm cota grátis pequena demais (You.com). Uma LLM sem busca não serve: inventa
+  URLs e só conhece o que viu até a data de corte.
+- Decisão: provedor `claude`, que roda `claude -p` só com a ferramenta `WebSearch` e pede saída estruturada
+  (`--json-schema`). Vira o padrão sem chave da Brave quando o executável existe.
+- Travas:
+  - Só entram URLs que aparecem nos resultados crus do `WebSearch` (lidos do `stream-json`), não o que o modelo
+    escrever. Sem lista aproveitável, entram os links crus, na ordem da busca.
+  - Custo, antes da sessão: `claude auth status --json` precisa dar `loggedIn`, `authMethod` `claude.ai` e
+    `apiProvider` `firstParty`. Só esses três campos são lidos; e-mail e organização do status não são guardados.
+  - Custo, no ambiente: o processo roda sem nenhuma variável `ANTHROPIC_*` (chave, token, base URL de gateway), sem
+    `CLAUDE_CODE_USE_*` (Bedrock, Vertex, Foundry) e sem o helper de chave.
+  - Custo, durante a sessão (fail-closed): o `init` precisa trazer `apiKeySource` `none` e `served_by_anthropic`
+    verdadeiro; campo ausente também encerra. `rate_limit_event` com `rejected` ou `isUsingOverage` (crédito extra
+    pago) encerra com `RSP-S004`. A checagem prévia existe porque a do `init` chega tarde: o Claude Code pode já ter
+    mandado a primeira requisição.
+  - Isolamento: pasta temporária vazia, `--strict-mcp-config` sem servidores (nem o próprio raspador),
+    `--setting-sources ""` (sem hooks, plugins nem permissões do usuário) e `--no-session-persistence`. Os plugins
+    embutidos do Claude Code continuam carregados (não há flag para tirá-los sem cair na cobrança por chave); plugin
+    que não seja embutido, ferramenta além de `WebSearch` e `StructuredOutput` ou servidor MCP encerram a sessão.
+  - Limites: teto de tempo (4 vezes o timeout, entre 120 e 600 s), de saída (8 MB, lida com `readline` limitado) e
+    de buscas (3; acima disso a sessão é parada e ficam os links crus já devolvidos). No estouro de tempo, o grupo de
+    processos inteiro é encerrado.
+  - Escolha automática: Claude Code instalado mas sem login ou fora da assinatura cai na You.com; proxy SOCKS também
+    (o Claude Code só recebe proxy http/https). Escolha explícita mostra o erro.
+  - Revisão adversarial (workflow com 4 revisores e 4 verificadores) confirmou 15 achados, todos corrigidos: trava de
+    cobrança tardia e aberta para campo ausente; `ANTHROPIC_BASE_URL` e `served_by_anthropic` sem checagem; teto
+    de buscas só no prompt; plugins não conferidos; URL malformada derrubando a pesquisa; crédito extra ignorado;
+    regex de login e de limite largos demais (`oauth`, `authentication`, `overloaded`); linha sem fim na memória;
+    timeout sem matar netos; escolha automática sem volta para a You.com e quebrando com proxy SOCKS; textos do
+    README, da SKILL e da tabela de erros.
+- Modelo padrão `haiku` (escolher e descrever links é extração); `RASPADOR_CLAUDE_MODEL` troca.
+- Não usado: `--bare` (pula a leitura do keychain, onde fica o login da assinatura).
+- Validado em 19/12/2026 com o Claude Code 2.1.348: uma sessão leva cerca de 15 s e faz 1 busca;
+  `apiKeySource` é `none` com a assinatura.
+- Limite conhecido: país, idioma e recência são pedidos ao modelo, não filtros da busca, então não são garantidos.
+
+
+## 2026-12-20: Acervo local em DuckDB
+
+- Pedido: gravar os resultados das pesquisas sem custo e gastando o mínimo de disco local. Elasticsearch foi
+  descartado (imagem de mais de 1 GB, RAM reservada, Elastic Cloud pago a partir de cerca de US$ 99/mês fora do
+  teste). Neon e Turso no plano grátis tirariam o dado da máquina; a escolha foi DuckDB local.
+- `raspador/acervo.py`: um arquivo, tabelas `paginas` (chave = URL), `pesquisas` e `aparicoes`. Upsert com regra
+  explícita: leitura ok troca o texto; leitura que falha atualiza status e erro e mantém o último texto bom e a data
+  dele; resultado só de busca não toca em texto nem status.
+- Disco: o padrão do DuckDB guarda texto longo sem compressão e usa bloco de 256 KB. Medido com 50 páginas de
+  ~21 KB: 2,1 MB no padrão; 1,1 MB num SQLite simples; 225 KB com `storage_compatibility_version=v1.2.0` (zstd em
+  texto longo) e `default_block_size=16384`. Custo: o arquivo só abre em DuckDB 1.2 ou mais novo, e a biblioteca
+  ocupa uns 45 MB no ambiente (extra opcional `[acervo]`, fora da instalação básica). `compactar` reescreve o arquivo
+  com `COPY FROM DATABASE`, porque o DuckDB não devolve ao disco o espaço de linhas atualizadas.
+- Segurança: conexão com `enable_external_access=false` e sem autoload/autoinstall de extensão; valor só por
+  parâmetro; pasta 0700 e arquivo 0600. A exceção é `compactar`, que precisa de `ATTACH`: os dois caminhos são do
+  raspador (literal com aspas simples duplicadas), nenhum vem do conteúdo do acervo.
+- Painel: a rota `/api/acervo/salvar` recebe só `pesquisa_id`. O servidor guarda as pesquisas (20) e as leituras de
+  resultado (500, só as da tela Pesquisar tema, em Markdown e sem seletor) que ele mesmo fez, e grava a partir
+  disso. A página não manda conteúdo, então não dá para injetar texto no acervo, e o corpo cabe no limite de 64 KB
+  da API.
+- Busca: `contains` sobre `strip_accents(lower(...))`, todas as palavras, título que casa primeiro. Sem a extensão
+  FTS do DuckDB, que seria baixada da internet na primeira vez e ocuparia mais disco; para o volume de um acervo
+  pessoal a varredura basta.
+- Concorrência: cada operação abre e fecha a conexão. Revisão adversarial (23 achados) mostrou que isso não
+  bastava: threads do painel compartilham a instância do DuckDB no mesmo processo (CHECKPOINT e upsert davam
+  TransactionException depois do COMMIT), e `compactar` soltava a trava entre a cópia e o `os.replace`, perdendo
+  gravações confirmadas. Agora: `threading.RLock` de módulo para o processo e `flock` em `<acervo>.lock` (exclusivo
+  para gravar e compactar, compartilhado para ler), segurado por `compactar` até a troca; novas tentativas por até
+  5 s; CHECKPOINT depois do COMMIT não derruba a gravação; ROLLBACK não esconde o erro original. Sem fcntl
+  (Windows) fica só a trava do DuckDB.
+- Arquivo de outro uso: marca `acervo_meta` (formato, versão). Sem a marca e com tabelas diferentes, recusa antes de
+  qualquer DDL ou chmod; o esquema novo nasce numa transação. Todo `duckdb.Error` e `OSError` vira `RSP-F005`.
+- Painel: leituras guardadas por (pesquisa, URL) com a hora da leitura, que vira o `lido_em`; o upsert compara
+  `lido_em` e `atualizado_em` para não voltar no tempo. Não guarda RSP-I/RSP-U nem leitura truncada abaixo do teto.
+- Normalização: termo e texto usam a mesma regra do SQL (minúscula e sem acento, sem expandir ligadura); o texto é
+  gravado em NFC, e o trecho mapeia índice por caractere.
+- Recuperação: `raspador acervo importar` grava um JSONL do `tema -o`, para não refazer uma busca paga quando a
+  gravação falha. Valida tudo antes, grava numa transação só e pula (consulta, coletado_em) já gravado.
+- Segunda rodada (verificação independente das correções): a checagem de banco alheio olhava só tabelas em `main`;
+  agora usa `duckdb_tables/views/sequences/functions/schemas` e confere as colunas das quatro tabelas. O upsert
+  comparava status com `atualizado_em`, que a linha só-busca também avança: ganhou `tentado_em` (formato 2,
+  migrado numa transação na primeira gravação). A normalização do Python passou a seguir a do utf8proc (minúscula
+  por caractere, remoção de Mn/Mc/Me, recomposição): zero diferenças contra o DuckDB 1.5 de U+0020 a U+2FFFF.
+- Permissões: arquivo vazio pré-criado não serve (o DuckDB recusa) e o WAL é apagado e recriado pelo DuckDB, então
+  não dá para nascer 0600 sem umask. O umask 077 do processo ficou só no connect que cria o arquivo (uma vez, e no
+  `.compactando`), porque ele vale para todas as threads do painel; o WAL leva chmod logo após o COMMIT. A janela
+  restante só importa em pasta aberta a outros usuários; a padrão é 0700.
+- Terceira rodada: com flock indisponível, `compactar` recusa (gravar segue com a trava do DuckDB, que cobre o
+  COMMIT; o compactar tem uma janela fora dela). `_combinar` segue a mesma regra do upsert (texto da leitura ok mais
+  nova, status da tentativa mais nova). `importar` agrupa pela chave normalizada e exige `coletado_em`. Painel: só
+  guarda falha que com certeza é da página (H, R001, N002, N003); salvar é serializado e idempotente por versão das
+  leituras da pesquisa.
+- Quarta rodada: falha sem código (corpo binário no `tema`, único caso em busca.py) vira só-busca; leitura ok sem
+  texto (página vazia, binário exportado pelo painel) registra a tentativa sem trocar o texto. Antes o upsert apagava
+  o texto bom ou trocava o status. Surrogate isolado vira U+FFFD; data que não é
+  texto é recusada; empate de instante em `_combinar` dá a vitória à linha posterior, como o `>=` do upsert.

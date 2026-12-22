@@ -340,9 +340,10 @@ def ler_cmd(url: str, output: str, css_selector: str | None, js: bool, contact: 
 @click.option("--js", is_flag=True, help="Lê as páginas num navegador (requer raspador install).")
 @click.option(
     "--provedor",
-    type=click.Choice(["brave", "you"], case_sensitive=False),
+    type=click.Choice(["brave", "you", "claude"], case_sensitive=False),
     help="De onde vêm as URLs. Sem a opção vale RASPADOR_SEARCH_PROVIDER; sem ela, brave se RASPADOR_SEARCH_KEY "
-    "existir, senão you (grátis, sem chave, cota pequena).",
+    "existir, senão claude se o Claude Code estiver instalado (busca da sua assinatura, sem custo extra), senão you "
+    "(grátis, sem chave, cota pequena).",
 )
 @click.option(
     "--proxy",
@@ -350,6 +351,19 @@ def ler_cmd(url: str, output: str, css_selector: str | None, js: bool, contact: 
     help="Proxy fixo para a busca e as leituras. Com credencial, prefira a variável RASPADOR_PROXY.",
 )
 @click.option("--contact", help="E-mail ou URL que vai no User-Agent para o dono do site falar com você.")
+@click.option(
+    "--salvar",
+    is_flag=True,
+    help="Grava também no acervo local (DuckDB): uma linha por URL, atualizada a cada pesquisa. Precisa do extra "
+    "[acervo].",
+)
+@click.option(
+    "--acervo",
+    "acervo_arq",
+    envvar="RASPADOR_ACERVO",
+    type=click.Path(dir_okay=False),
+    help="Arquivo DuckDB do acervo (padrão: ~/.raspador/acervo.duckdb, ou RASPADOR_ACERVO).",
+)
 @click.option("-v", "--verbose", is_flag=True, help="Mostra a causa técnica dos erros.")
 def tema_cmd(
     consulta: str,
@@ -367,14 +381,17 @@ def tema_cmd(
     provedor: str | None,
     proxy: str | None,
     contact: str | None,
+    salvar: bool,
+    acervo_arq: str | None,
     verbose: bool,
 ) -> None:
     """Pesquisa um tema na web e lê as páginas encontradas.
 
     \b
-    As URLs vêm de uma API de busca: a Brave Search API (chave em
-    RASPADOR_SEARCH_KEY) ou, sem chave, o MCP gratuito da You.com
-    (cota grátis pequena e sem garantia). Cada página é lida com a política
+    As URLs vêm de um provedor de busca: a Brave Search API (chave em
+    RASPADOR_SEARCH_KEY); o Claude Code logado nesta máquina (claude -p só
+    com WebSearch, pela assinatura, sem custo extra; leva de 15 a 60 s); ou
+    o MCP gratuito da You.com (cota grátis pequena e sem garantia). Cada página é lida com a política
     de sempre: robots.txt, User-Agent identificado, sem contorno de
     bloqueio. Página negada fica de fora.
 
@@ -383,6 +400,7 @@ def tema_cmd(
       raspador tema "energia solar no Brasil" --pais BR --idioma pt-br
       raspador tema "python asyncio" -n 20 -o asyncio.jsonl
       raspador tema "eleições 2026" --recencia semana --so-busca
+      raspador tema "energia solar no Brasil" --salvar
     """
     from datetime import UTC, datetime
 
@@ -394,10 +412,18 @@ def tema_cmd(
         raise click.BadParameter("use um arquivo .jsonl ou .md.", param_hint="-o")
     if proxy is not None and not proxy.strip():
         raise click.BadParameter("proxy vazio. Tire a variável RASPADOR_PROXY ou informe a URL.", param_hint="--proxy")
+    if salvar:
+        from raspador import acervo
+
+        try:  # antes da busca: extra ausente ou caminho inválido não gasta consulta
+            acervo.verificar_gravavel(acervo_arq)
+        except acervo.ErroAcervo as e:
+            ctx.fail(_ui.EXIT_USAGE if e.uso else _ui.EXIT_FILE, e.code, e.mensagem, url="", hint=e.dica)
+            return
     agora = datetime.now(UTC).isoformat(timespec="seconds")
     alvo = busca.ENDPOINT
     try:
-        alvo = busca.ENDPOINTS[busca.escolher_provedor(provedor)]
+        alvo = busca.ENDPOINTS[busca.escolher_provedor(provedor, proxy=proxy)]
         pesquisa = busca.buscar(
             consulta,
             limite=limite,
@@ -434,16 +460,18 @@ def tema_cmd(
                 erro = leitura.erro or {}
                 estado = f"{erro.get('code') or 'falhou'}"
             click.echo(f"[{r.posicao}/{total}] {busca.dominio(r.url)}: {estado}", err=True)
+    por_posicao = {x.resultado.posicao: x for x in (leituras or [])}
+    linhas: list[dict[str, Any]] = []
+    for r in pesquisa.resultados:
+        leitura = por_posicao.get(r.posicao)
+        if leitura is None:
+            linhas.append({"consulta": pesquisa.consulta, **dataclasses.asdict(r), "coletado_em": agora})
+        else:
+            linhas.append(leitura.como_dict(pesquisa.consulta, agora))
     try:
         if output != "-" and output.lower().endswith(".jsonl"):
             with open(output, "w", encoding="utf-8") as fh:
-                por_posicao = {x.resultado.posicao: x for x in (leituras or [])}
-                for r in pesquisa.resultados:
-                    leitura = por_posicao.get(r.posicao)
-                    if leitura is None:
-                        linha = {"consulta": pesquisa.consulta, **dataclasses.asdict(r), "coletado_em": agora}
-                    else:
-                        linha = leitura.como_dict(pesquisa.consulta, agora)
+                for linha in linhas:
                     fh.write(jsonlib.dumps(linha, ensure_ascii=False) + "\n")
         else:
             relatorio = busca.markdown(pesquisa, leituras, agora)
@@ -460,7 +488,157 @@ def tema_cmd(
         click.echo(f"{lidas} de {total} páginas lidas.", err=True)
     if output != "-":
         click.echo(f"gravado em {output}", err=True)
+    if salvar:
+        from raspador import acervo
+
+        try:
+            g = acervo.gravar(pesquisa.consulta, pesquisa.provedor, linhas, agora, acervo_arq)
+        except acervo.ErroAcervo as e:
+            # a pesquisa já saiu na tela ou no -o; só o acervo falhou. Com JSONL dá para gravar depois sem nova busca.
+            if output.lower().endswith(".jsonl"):
+                import shlex
+
+                dica = f"grave depois, sem nova busca: raspador acervo importar {shlex.quote(output)}"
+            else:
+                dica = "use também -o arquivo.jsonl: dá para gravar depois com raspador acervo importar."
+            ctx.fail(_ui.EXIT_FILE, e.code, e.mensagem, url=alvo, hint=f"{e.dica + ' ' if e.dica else ''}{dica}")
+            return
+        click.echo(
+            f"acervo {g.caminho}: {g.novas} páginas novas, {g.atualizadas} atualizadas (pesquisa #{g.pesquisa_id}).",
+            err=True,
+        )
     sys.exit(_ui.EXIT_OK if lidas else _ui.EXIT_EMPTY)
+
+
+@main.group(name="acervo")
+def acervo_grp() -> None:
+    """Acervo local em DuckDB com as páginas gravadas por `raspador tema --salvar` e pelo painel.
+
+    \b
+    Exemplos:
+      raspador acervo procurar "geração distribuída"
+      raspador acervo info
+      raspador acervo compactar
+    """
+
+
+def _acervo_falha(e: Exception) -> None:
+    from raspador import acervo
+
+    if not isinstance(e, acervo.ErroAcervo):
+        raise e
+    saida = _ui.EXIT_USAGE if e.uso else _ui.EXIT_FILE
+    _Ctx("auto", False, "text").fail(saida, e.code, e.mensagem, url="", hint=e.dica)
+
+
+@acervo_grp.command(name="procurar")
+@click.argument("termo")
+@click.option("-n", "--limite", default=20, show_default=True, type=click.IntRange(1, 200), help="Máximo de páginas.")
+@click.option(
+    "--acervo",
+    "acervo_arq",
+    envvar="RASPADOR_ACERVO",
+    type=click.Path(dir_okay=False),
+    help="Arquivo DuckDB do acervo (padrão: ~/.raspador/acervo.duckdb, ou RASPADOR_ACERVO).",
+)
+@click.option("--json", "como_json", is_flag=True, help="Uma linha JSON por página.")
+def acervo_procurar(termo: str, limite: int, acervo_arq: str | None, como_json: bool) -> None:
+    """Páginas com todas as palavras do TERMO (sem diferenciar acento nem maiúscula). Saída 4 se nada casar."""
+    from raspador import acervo
+
+    if not termo.split():
+        raise click.BadParameter("informe pelo menos uma palavra.", param_hint="TERMO")
+
+    try:
+        achados = acervo.procurar(termo, acervo_arq, limite)
+    except Exception as e:
+        _acervo_falha(e)
+        return
+    for a in achados:
+        if como_json:
+            linha = {**dataclasses.asdict(a), "lido_em": a.lido_em.isoformat() if a.lido_em else None}
+            click.echo(jsonlib.dumps(linha, ensure_ascii=False))
+        else:
+            click.echo(f"{a.titulo or a.url}\n  {a.url}\n  {a.trecho}\n")
+    if not como_json:
+        click.echo(f"{len(achados)} página(s).", err=True)
+    sys.exit(_ui.EXIT_OK if achados else _ui.EXIT_EMPTY)
+
+
+@acervo_grp.command(name="info")
+@click.option(
+    "--acervo",
+    "acervo_arq",
+    envvar="RASPADOR_ACERVO",
+    type=click.Path(dir_okay=False),
+    help="Arquivo DuckDB do acervo (padrão: ~/.raspador/acervo.duckdb, ou RASPADOR_ACERVO).",
+)
+def acervo_info(acervo_arq: str | None) -> None:
+    """Quantas páginas e pesquisas o acervo tem e quanto ocupa no disco."""
+    from raspador import acervo
+
+    try:
+        d = acervo.info(acervo_arq)
+    except Exception as e:
+        _acervo_falha(e)
+        return
+    click.echo(
+        f"{d['caminho']}\n{d['paginas']} páginas ({d['paginas_com_texto']} com texto, {d['caracteres']} caracteres), "
+        f"{d['pesquisas']} pesquisas, última em {_hora_local(d['ultima_pesquisa'])}.\n"
+        f"{d['bytes'] / 1024:.0f} KB no disco."
+    )
+
+
+def _hora_local(iso: str | None) -> str:
+    from datetime import datetime
+
+    if not iso:
+        return "-"
+    return datetime.fromisoformat(iso).astimezone().strftime("%Y-%m-%d %H:%M (horário local)")
+
+
+@acervo_grp.command(name="importar")
+@click.argument("jsonl", type=click.Path(dir_okay=False))
+@click.option(
+    "--acervo",
+    "acervo_arq",
+    envvar="RASPADOR_ACERVO",
+    type=click.Path(dir_okay=False),
+    help="Arquivo DuckDB do acervo (padrão: ~/.raspador/acervo.duckdb, ou RASPADOR_ACERVO).",
+)
+def acervo_importar(jsonl: str, acervo_arq: str | None) -> None:
+    """Grava no acervo um JSONL do `raspador tema -o arquivo.jsonl`, sem refazer a busca."""
+    from raspador import acervo
+
+    try:
+        r = acervo.importar(jsonl, acervo_arq)
+    except Exception as e:
+        _acervo_falha(e)
+        return
+    novas = sum(g.novas for g in r.gravacoes)
+    atualizadas = sum(g.atualizadas for g in r.gravacoes)
+    pulo = f" {r.puladas} já estava(m) no acervo e foi(ram) pulada(s)." if r.puladas else ""
+    click.echo(f"{len(r.gravacoes)} pesquisa(s) importada(s): {novas} páginas novas, {atualizadas} atualizadas.{pulo}")
+
+
+@acervo_grp.command(name="compactar")
+@click.option(
+    "--acervo",
+    "acervo_arq",
+    envvar="RASPADOR_ACERVO",
+    type=click.Path(dir_okay=False),
+    help="Arquivo DuckDB do acervo (padrão: ~/.raspador/acervo.duckdb, ou RASPADOR_ACERVO).",
+)
+def acervo_compactar(acervo_arq: str | None) -> None:
+    """Reescreve o arquivo só com os dados vivos, devolvendo ao disco o espaço de páginas atualizadas."""
+    from raspador import acervo
+
+    try:
+        antes, depois = acervo.compactar(acervo_arq)
+    except Exception as e:
+        _acervo_falha(e)
+        return
+    click.echo(f"{antes / 1024:.0f} KB -> {depois / 1024:.0f} KB.")
 
 
 @main.command(name="fetch")
@@ -619,6 +797,13 @@ def shell_cmd(contact: str | None) -> None:
     "'http://host:porta'. Esconde o seu IP, não a identidade do raspador. Com credencial, prefira a variável "
     "RASPADOR_PROXY.",
 )
+@click.option(
+    "--acervo",
+    "acervo_arq",
+    envvar="RASPADOR_ACERVO",
+    type=click.Path(dir_okay=False),
+    help="Arquivo DuckDB onde o botão Salvar no acervo grava (padrão: ~/.raspador/acervo.duckdb).",
+)
 @click.option("--no-browser", is_flag=True, help="Não abre o navegador; só mostra o endereço.")
 def ui_cmd(
     port: int,
@@ -627,6 +812,7 @@ def ui_cmd(
     allow_write: bool,
     crawl_dir: str | None,
     proxy: str | None,
+    acervo_arq: str | None,
     no_browser: bool,
 ) -> None:
     """Painel local no navegador: ler páginas, screenshot, crawl com checkpoint, histórico e política do spider.
@@ -654,6 +840,7 @@ def ui_cmd(
             allow_write=allow_write,
             crawl_dir=crawl_dir,
             proxy=proxy,
+            acervo=acervo_arq,
         )
     except OSError as e:
         click.echo(f"não foi possível abrir a porta {port} em 127.0.0.1 ({e.strerror or e}).", err=True)

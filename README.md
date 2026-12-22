@@ -52,6 +52,7 @@ Sem Python na máquina, há uma imagem com o Chromium já instalado, publicada a
 | `mcp` | SDK do MCP para o `raspador mcp`, com o mesmo pin do Playwright |
 | `shell` | IPython para o `raspador shell` |
 | `uvloop` | loop de eventos mais rápido para `Spider.start(use_uvloop=True)` (winloop no Windows) |
+| `acervo` | DuckDB para o acervo local (`raspador tema --salvar`, `raspador acervo`, botão Salvar no acervo do painel); a biblioteca ocupa uns 45 MB |
 
 Para usar como biblioteca num projeto: `uv add raspador-compliant`. Para trabalhar no código, veja
 [Desenvolvimento](#desenvolvimento).
@@ -91,10 +92,10 @@ não fique no histórico do shell nem no `ps`.
 | 1 | bug do raspador |
 | 2 | uso errado (URL, seletor, proxy inválido) |
 | 3 | política: opção recusada (`RSP-P...`) |
-| 4 | seletor não encontrou nada |
+| 4 | seletor não encontrou nada; em `tema` e `acervo procurar`, nada encontrado |
 | 5 | rede: falha de conexão, robots.txt ilegível (`RSP-R002`), Chromium não abriu, redirect interno, resposta grande demais, HTTP 4xx/5xx que não é bloqueio |
 | 6 | bloqueado: robots.txt nega (`RSP-R001`), 401/403/407/429 |
-| 7 | não foi possível gravar o arquivo de saída |
+| 7 | não foi possível gravar o arquivo de saída; acervo indisponível, em uso ou inválido (`RSP-F005`) |
 
 #### Pesquisar um tema (`raspador tema`)
 
@@ -104,23 +105,27 @@ de fora e aparece no relatório com o código do motivo.
 
 Sem custo nenhum, dentro do Claude Code: peça "pesquise <tema> e leia com o raspador". O agente busca com a
 ferramenta de busca dele (`WebSearch`) e lê cada página com o `make_request` do raspador, que respeita o robots.txt.
-A skill `raspador` descreve esse fluxo. Para a CLI e o painel, que rodam sem agente, é preciso uma API de busca.
+A skill `raspador` descreve esse fluxo. A CLI e o painel fazem o mesmo sem você abrir o agente: com o provedor
+`claude`, o raspador chama o Claude Code em modo headless só para buscar.
 
-Dois provedores de busca (`--provedor` ou a variável `RASPADOR_SEARCH_PROVIDER`):
+Três provedores de busca (`--provedor` ou a variável `RASPADOR_SEARCH_PROVIDER`):
 
 | Provedor | Custo | Configuração | Volume |
 |---|---|---|---|
+| `claude`: Claude Code instalado e logado nesta máquina | sem custo extra: usa a sua assinatura | nenhuma (só `claude` e `/login`) | o limite de uso do seu plano; cada pesquisa leva de 15 a 60 s |
 | `you`: [MCP gratuito da You.com](https://you.com/docs/build-with-agents/mcp-server) | grátis, sem conta nem cartão | nenhuma | pequeno e sem garantia: a documentação fala em cerca de 100 consultas por dia, mas na prática a cota grátis pode esgotar bem antes (`RSP-S004`) |
 | `brave`: [Brave Search API](https://brave.com/search/api/) | plano da Brave (pede cartão) | `RASPADOR_SEARCH_KEY` | o do seu plano |
 
-Sem escolha explícita, vale `brave` se `RASPADOR_SEARCH_KEY` existir, senão `you`.
+Sem escolha explícita, vale `brave` se `RASPADOR_SEARCH_KEY` existir, senão `claude` se o Claude Code estiver
+instalado, senão `you`.
 
 ```bash
-raspador tema "energia solar no Brasil" --pais BR --idioma pt-br     # sem chave: You.com grátis
+raspador tema "energia solar no Brasil" --pais BR --idioma pt-br     # sem chave: Claude Code (ou You.com)
 export RASPADOR_SEARCH_KEY=...   # opcional: chave criada em https://api-dashboard.search.brave.com
 raspador tema "energia solar no Brasil" --pais BR --idioma pt-br     # com chave: Brave
 raspador tema "python asyncio" -n 20 -o asyncio.jsonl                # um objeto JSON por resultado
 raspador tema "eleições 2026" --recencia semana --so-busca           # só a lista, sem ler as páginas
+raspador tema "energia solar no Brasil" --salvar                     # também grava no acervo local (DuckDB)
 ```
 
 - A chave da Brave vem só da variável `RASPADOR_SEARCH_KEY`. Não existe opção de linha de comando para ela, para não
@@ -129,6 +134,19 @@ raspador tema "eleições 2026" --recencia semana --so-busca           # só a l
   filtros `loc:`/`lang:` que a própria You.com aceita na consulta. Limite de uso (`RSP-S004`) não é repetido. Ela
   usa o cliente MCP, que vem no extra `[mcp]` (`pip install "raspador-compliant[mcp]"`); proxy SOCKS só socks5 ou
   socks5h, com o pacote `socksio` instalado.
+- No Claude Code, o raspador roda `claude -p` numa pasta temporária vazia, só com a ferramenta `WebSearch`, sem
+  servidores MCP e sem os hooks, plugins e settings do usuário (os plugins embutidos do Claude Code continuam; plugin
+  de fora encerra a sessão), e sem salvar a sessão. O modelo (padrão `haiku`, troque com `RASPADOR_CLAUDE_MODEL`)
+  faz de 1 a 3 buscas e escolhe as páginas, mas só entram URLs que a busca devolveu de fato: endereço que o modelo
+  escrever fora disso é descartado. Se ele passar de 3 buscas, a sessão é parada e ficam os links crus já devolvidos.
+- Para não virar cobrança por uso: antes da sessão, `claude auth status` precisa mostrar login pela assinatura
+  (claude.ai, servido pela Anthropic); o processo roda sem as variáveis `ANTHROPIC_*` (chave, token, base URL de
+  gateway) nem as de Bedrock, Vertex e Foundry; e a sessão é encerrada se o início dela mostrar outra fonte de
+  cobrança, outro destino ou uso de crédito extra. Tudo isso é `RSP-S001` (ou `RSP-S004` no crédito extra). Limite de
+  uso do plano vira `RSP-S004`; sem login, `RSP-S001`. Na escolha automática, Claude Code sem login ou sem
+  assinatura cai na You.com, como se não estivesse instalado; com `--provedor claude`, o erro aparece. Outro
+  executável: `RASPADOR_CLAUDE_BIN`. `--pais`, `--idioma` e `--recencia` viram preferência no pedido ao modelo, não
+  filtro garantido. Com `--proxy`, ele vai para o Claude Code como `HTTPS_PROXY` (só http/https).
 - Até 50 resultados por consulta (`-n`, padrão 10). Na Brave, cada chamada à API traz até 20 e gasta uma consulta da sua
   cota; com o teto por domínio, resultados repetidos do mesmo site são descartados e pode ser preciso pedir a
   próxima página. O raspador para quando junta o pedido ou a API diz que não há mais, e nunca passa de 10 chamadas.
@@ -136,8 +154,8 @@ raspador tema "eleições 2026" --recencia semana --so-busca           # só a l
   volta.
 - `--max-por-dominio` (padrão 2, `0` desliga) espalha a leitura entre sites e poupa cada um; `--intervalo` (padrão
   1 s, mínimo 0,5 s) é a pausa entre uma leitura e a próxima.
-- A chamada à API de busca não é raspagem (as duas são APIs oficiais para uso programático), então não consulta
-  robots.txt; em troca o host é fixo, redirect para outro host não é seguido, o proxy do ambiente é ignorado e a
+- A chamada à API de busca não é raspagem (são APIs oficiais para uso programático), então não consulta
+  robots.txt. Na Brave e na You.com, o host é fixo, redirect para outro host não é seguido, o proxy do ambiente é ignorado e a
   saída é a mesma das leituras (User-Agent do raspador e `--proxy`, se houver). As URLs
   devolvidas vêm de terceiros, então passam também pela guarda de endereço interno antes de serem lidas.
 - `-o` aceita `.jsonl` (campos `consulta`, `posicao`, `url`, `titulo`, `descricao`, `idade`, `ok`, `status`,
@@ -146,6 +164,49 @@ raspador tema "eleições 2026" --recencia semana --so-busca           # só a l
   uma execução anterior.
 - Os termos do provedor valem para o que você guarda: a política de uso da You.com proíbe armazenar ou redistribuir
   em massa o conteúdo das buscas, e na Brave depende do seu plano.
+
+#### Acervo local (`--salvar`, `raspador acervo`)
+
+`--salvar` grava a pesquisa num arquivo DuckDB local, além da saída de sempre. O padrão é
+`~/.raspador/acervo.duckdb`; troque com `--acervo ARQUIVO` ou a variável `RASPADOR_ACERVO`. Precisa do extra
+`[acervo]` (`pip install "raspador-compliant[acervo]"`); sem ele, `--salvar` falha antes da busca (`RSP-F005`) e
+não gasta consulta.
+
+```bash
+raspador tema "energia solar no Brasil" --salvar
+raspador acervo procurar "geração distribuída"      # todas as palavras, sem diferenciar acento nem maiúscula
+raspador acervo procurar "aneel" --json             # uma linha JSON por página
+raspador acervo info                                 # páginas, pesquisas e tamanho no disco
+raspador acervo compactar                            # devolve ao disco o espaço de páginas atualizadas
+raspador acervo importar energia.jsonl               # grava um JSONL do `tema -o` sem refazer a busca
+```
+
+- Uma linha por URL. Ler a mesma página de novo troca o texto; uma leitura que falha depois (bloqueio, erro de
+  rede) atualiza status e erro, mas mantém o último texto bom e a data dele. Uma leitura mais antiga que a guardada
+  (gravada fora de ordem) não substitui a mais nova. Corpo binário (PDF, imagem) não conta como falha, e leitura sem
+  texto (página vazia) registra a tentativa sem trocar o texto guardado. Resultado só de busca (`--so-busca`)
+  entra sem texto e não apaga o que já havia. Cada gravação também registra a pesquisa (consulta, provedor, data) e
+  em que posição cada URL apareceu.
+- Disco: o arquivo é criado no formato v1.2 do DuckDB, que comprime texto longo com zstd, e com bloco de 16 KB.
+  Medido com 50 páginas de uns 21 KB cada: 225 KB, contra 2,1 MB no formato padrão do DuckDB e 1,1 MB num SQLite
+  simples. Atualizar páginas deixa espaço livre que o DuckDB reaproveita mas não devolve; `raspador acervo
+  compactar` reescreve o arquivo e devolve. O arquivo precisa de DuckDB 1.2 ou mais novo para abrir.
+- Segurança: pasta criada 0700; arquivo e trava nascem 0600. O DuckDB recria o WAL a cada gravação e o raspador
+  o ajusta para 0600 logo depois do COMMIT; numa pasta aberta a outros usuários ele fica legível nesse intervalo,
+  então mantenha o acervo numa pasta 0700, como a padrão. A conexão abre sem acesso a arquivo externo nem extensão
+  (o SQL não lê outro arquivo nem baixa nada) e todo valor entra por parâmetro. Um arquivo DuckDB com qualquer
+  objeto que não seja do acervo (tabela, view, macro, sequência ou schema) é recusado antes de qualquer alteração.
+  Acervo de versão anterior é atualizado na primeira gravação, numa transação.
+- Concorrência: `<acervo>.lock` deixa um processo gravar ou compactar por vez, e leituras (`procurar`, `info`) em
+  paralelo entre si. Quem encontra o acervo em uso tenta de novo por até 5 s e então falha com `RSP-F005`. Onde o
+  `flock` não funciona (SMB, NFS sem lockd, Windows) ou o `.lock` não pode ser criado numa leitura, fica só a
+  trava do DuckDB, e `compactar` se recusa a rodar (sem a trava, uma gravação no meio da troca se perderia). Se a gravação do `tema --salvar` falhar depois da busca, a saída JSONL (`-o arquivo.jsonl`) permite gravar
+  depois com `raspador acervo importar`, sem gastar outra consulta: ele valida o arquivo inteiro (cada linha precisa
+  de `coletado_em`, que o JSONL do `tema` sempre traz), grava tudo numa transação e pula pesquisa (consulta e data)
+  que já está no acervo, então rodar de novo não duplica.
+- Datas: o acervo guarda UTC. `procurar --json` sai com `+00:00`; `info` mostra no horário local.
+- O acervo guarda o que você leu, para consulta sua. Republicar o conteúdo depende dos termos de cada site e do
+  provedor de busca (veja o item acima sobre a You.com).
 
 ### Python
 
@@ -309,10 +370,11 @@ ocultos, metadados, comentários e caracteres invisíveis (largura zero, tags Un
 variação, caracteres de controle e de formato) são removidos.
 Isso reduz, mas não elimina, o risco de prompt injection: texto escondido por CSS externo, posicionado fora da tela ou
 na cor do fundo passa, e instrução em texto visível também. `search_web` só devolve título, URL e resumo de cada
-resultado do provedor de busca (a Brave, com a chave em `RASPADOR_SEARCH_KEY` no ambiente do servidor, ou a You.com
-grátis sem ela); o modelo lê as páginas com `make_request`. Para proteger a sua cota de uma página que induza buscas em laço, cada chamada
-de `search_web` faz no máximo uma consulta à API e cada execução do servidor faz no máximo 50 (`RSP-S004`); entrada
-inválida ou chave ausente não conta. Já o
+resultado do provedor de busca (a Brave, com a chave em `RASPADOR_SEARCH_KEY` no ambiente do servidor; sem ela, o
+Claude Code se instalado, ou a You.com grátis); o modelo lê as páginas com `make_request`. Para proteger a sua cota
+de uma página que induza buscas em laço, cada chamada de `search_web` faz no máximo uma consulta à API (no Claude Code,
+uma sessão com até 3 buscas) e cada execução do servidor faz no máximo 50 chamadas (`RSP-S004`); entrada inválida ou
+chave ausente não conta. Já o
 `browser_network_request` devolve o corpo da resposta cru, por exemplo o JSON de uma API, e deve ser tratado como
 conteúdo não confiável. A primeira URL de cada chamada é recusada se apontar para `localhost` ou rede privada, a
 menos que o servidor seja iniciado com `--allow-private`. Dentro do navegador vale a mesma guarda descrita acima.
@@ -392,13 +454,15 @@ cada campo tem uma explicação em linguagem simples, e Ler e Crawl têm exemplo
   pelo Chromium (com `wait_selector`, rede ociosa, Shadow DOM aberto e sem imagens/fontes). Mostra status, URL
   final, tempo, cabeçalhos da resposta (`Set-Cookie` omitido) e o conteúdo sanitizado, para copiar ou baixar. No
   modo **Screenshot**, captura a janela, a página inteira (cortada em 8000 px) ou um elemento, em JPEG.
-- **Pesquisar tema:** o mesmo que `raspador tema`, em duas etapas visíveis. Primeiro a busca (Brave ou You.com) lista
+- **Pesquisar tema:** o mesmo que `raspador tema`, em duas etapas visíveis. Primeiro a busca (Brave, Claude Code ou You.com) lista
   as páginas (título, URL e resumo); você desmarca o que não interessa e pede **Ler marcadas**, que lê uma
   página por vez pelo mesmo caminho da tela Ler (com 1 s entre elas), mostrando o status ou o código de quem ficou de
   fora. Essas URLs vêm de terceiros, então passam pela guarda de endereço interno mesmo com `--allow-private`.
   Se o navegador estiver ocupado com outra leitura, a fila para (`RSP-I001`) em vez de marcar o resto como falha.
-  O resultado sai em Markdown ou JSONL. O provedor é o do ambiente de quem iniciou o painel: com
-  `RASPADOR_SEARCH_KEY`, a Brave; sem ela, a You.com grátis, e a tela avisa do limite pequeno.
+  O resultado sai em Markdown ou JSONL, ou vai para o acervo local com **Salvar no acervo** (veja `--acervo`
+  abaixo). O provedor é o do ambiente de quem iniciou o painel: com
+  `RASPADOR_SEARCH_KEY`, a Brave; sem ela, o Claude Code se instalado, senão a You.com grátis, e a tela avisa de
+  qual está em uso.
 - **Crawl:** um spider genérico com checkpoint. Você dá a URL inicial, o seletor dos links a seguir, o seletor dos
   itens e os campos (`span.t::text`, `a::attr(href)` ou um seletor de elemento, que vira o texto dele), o máximo de
   páginas (até 500) e o ritmo (`download_delay`, concorrência por domínio, `bfs`/`dfs`). Campos `::attr(href)` e
@@ -418,6 +482,14 @@ da página:
 - `--allow-write`: mostra o envio de POST e PUT (por padrão só GET; sem a flag a API responde `RSP-I003`);
 - `--crawl-dir DIR`: guarda checkpoints e itens em `DIR` (0700), para retomar um crawl depois de reiniciar o
   painel. Sem ela, ficam num diretório temporário desta execução.
+- `--acervo ARQUIVO` (ou `RASPADOR_ACERVO`): onde o botão **Salvar no acervo** da tela Pesquisar tema grava (padrão
+  `~/.raspador/acervo.duckdb`). O painel grava o que ele mesmo buscou e leu nesta execução; a página só diz qual
+  pesquisa salvar, não manda conteúdo. Guarda as 20 pesquisas e as 500 leituras mais recentes (até 20 milhões de
+  caracteres somados, 20 mil por leitura), cada leitura ligada à pesquisa em que foi feita e com a hora em que
+  aconteceu. Só entra como falha o que com certeza é da página (status HTTP, robots que nega, redirect para
+  endereço interno, resposta grande demais); falha de rede, robots inalcançável, erro do navegador e corpo binário
+  não mudam o que o acervo diz da página. Salvar de novo sem leitura nova responde "já estava salva"; depois de ler
+  mais páginas, grava outra versão da pesquisa.
 - `--proxy URL` (ou a variável `RASPADOR_PROXY`): leitura, screenshot e crawl saem por este proxy, fixo durante a
   execução (`http://`, `https://`, `socks5://` ou `socks5h://`, com host e porta). O site vê o IP do proxy em vez
   do seu, mas continua vendo o User-Agent `raspador/<versão>`, e robots.txt e bloqueios valem igual. A página não
@@ -462,12 +534,12 @@ recusado. Cookies e os demais headers seguem; o robots.txt continua valendo.
 | RSP-N001 / N002 / N003 | falha de rede, redirect para endereço interno, resposta maior que o limite (20 MiB) |
 | RSP-B001 / B002 | o Chromium não abriu, ou a página não carregou |
 | RSP-B003 | navegador numa configuração em que a guarda de rede não vale: `cdp_url` fora do loopback, ou proxy `socks4`/`socks4a` |
-| RSP-F001 … F004 | crawldir inseguro ou em uso, falha ao gravar, arquivo de estado do navegador ausente |
+| RSP-F001 … F005 | crawldir inseguro ou em uso, falha ao gravar, arquivo de estado do navegador ausente, acervo indisponível (DuckDB ausente, arquivo em uso ou inválido) |
 | RSP-M001 … M009 | MCP: sessão inexistente, histórico desligado, requisição fora do histórico, limite de sessões ou navegadores, filtro de rede inválido, escrita desligada (use `--allow-write`), seletor do screenshot ou do extract sem elemento, screenshot acima de 2 MB, corpo binário (PDF, imagem) pedido como texto |
 | RSP-M011 | MCP `browser_actions`: digitar em campo de senha, código ou cartão é recusado; preencha você |
 | RSP-M012 | MCP: estado salvo inexistente, já existente sem `overwrite`, link simbólico, permissão aberta ou formato inválido |
 | RSP-I001 … I008 | painel (`raspador ui`): navegador ocupado, crawl já rodando, escrita desligada (use `--allow-write`), job de crawl inexistente, job num estado que não permite o pedido (ou retomado por outro proxy), erro inesperado no crawl, seletor do screenshot sem elemento, screenshot acima de 2 MB |
-| RSP-S001 … S005 | pesquisa por tema: chave da Brave ausente (`RASPADOR_SEARCH_KEY`), consulta, parâmetro ou provedor inválido, chave recusada pela API, limite de consultas (HTTP 429 da Brave, cota grátis da You.com ou teto de 50 buscas por execução do MCP), falha de rede ou resposta inesperada do provedor |
+| RSP-S001 … S005 | pesquisa por tema: provedor sem credencial (chave da Brave ausente em `RASPADOR_SEARCH_KEY`, Claude Code ausente, sem login ou fora da assinatura), consulta, parâmetro ou provedor inválido, chave recusada pela API, limite de consultas (HTTP 429 da Brave, cota grátis da You.com, limite do plano no Claude Code ou teto de 50 buscas por execução do MCP), falha de rede ou resposta inesperada do provedor |
 | RSP-H\<status\> | o servidor respondeu HTTP 4xx/5xx |
 
 ## Limites conhecidos
